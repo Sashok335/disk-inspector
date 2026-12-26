@@ -4,11 +4,13 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { classification, size, type Entry } from "./data";
 
 type Node = { entry?: Entry; children?: Node[] };
+const percentage = new Intl.NumberFormat("ru-RU", { style: "percent", maximumFractionDigits: 1 });
 
-export function Treemap({ items, selected, onOpen, empty }: {
+export function Treemap({ items, selected, onOpen, totalBytes, empty }: {
   items: Entry[];
   selected: number | undefined;
   onOpen: (entry: Entry) => void;
+  totalBytes: number;
   empty: string;
 }) {
   const container = useRef<HTMLDivElement>(null);
@@ -62,10 +64,13 @@ export function Treemap({ items, selected, onOpen, empty }: {
           >
             {width > 54 && height > 34 && (
               <span className="tile-label">
-                {width > 110 && height > 78 && <Icon size={16} aria-hidden="true" />}
+                {width > 120 && height > 84 && <Icon size={16} aria-hidden="true" />}
                 <strong>{entry.name}</strong>
                 {height > 56 && <span>{size(entry.bytes)}</span>}
               </span>
+            )}
+            {width > 144 && height > 108 && totalBytes > 0 && (
+              <span className="tile-share" aria-hidden="true">{percentage.format(entry.bytes / totalBytes)}</span>
             )}
           </button>
         );

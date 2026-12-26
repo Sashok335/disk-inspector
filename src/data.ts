@@ -64,18 +64,18 @@ export function scanDate(time: number) {
 }
 
 export const categories: Record<string, { label: string; color: string }> = {
-  games: { label: "Игры", color: "#8f81f1" },
-  apps: { label: "Программы", color: "#629cf1" },
-  system: { label: "Система", color: "#798be4" },
-  media: { label: "Медиа", color: "#50bdab" },
-  development: { label: "Разработка", color: "#d0a474" },
-  documents: { label: "Документы", color: "#86a2cc" },
-  cache: { label: "Кэш", color: "#d29079" },
-  installers: { label: "Установщики", color: "#df9dac" },
-  archives: { label: "Архивы", color: "#ba9dcf" },
-  virtual: { label: "Виртуальные диски", color: "#c780be" },
-  cloud: { label: "Облачные файлы", color: "#9bb6cb" },
-  other: { label: "Другое", color: "#8b94ad" },
+  games: { label: "Игры", color: "#c6a47b" },
+  apps: { label: "Программы", color: "#86a4b4" },
+  system: { label: "Система", color: "#a09f95" },
+  media: { label: "Медиа", color: "#86ad9a" },
+  development: { label: "Разработка", color: "#b1a675" },
+  documents: { label: "Документы", color: "#909fbc" },
+  cache: { label: "Кэш", color: "#bc8e7c" },
+  installers: { label: "Установщики", color: "#c59b92" },
+  archives: { label: "Архивы", color: "#ad9aa8" },
+  virtual: { label: "Виртуальные диски", color: "#b292b1" },
+  cloud: { label: "Облачные файлы", color: "#a0b6bf" },
+  other: { label: "Другое", color: "#9b9891" },
 };
 
 const rules: Record<string, [string, string]> = {

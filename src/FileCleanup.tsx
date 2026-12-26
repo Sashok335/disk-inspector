@@ -108,12 +108,12 @@ export function FileCleanup({ entry, scanId, owner, onDismiss, onRecycled }: {
         <button type="button" className="button secondary" onClick={onDismiss} disabled={busy} autoFocus>Отмена</button>
         {locked && <button type="button" className="button secondary" disabled={busy || !prepared}
           onClick={() => void recycle(null)}>Повторить</button>}
-        {!locked || selectedLocker ? (
-          <button type="button" className="button danger" disabled={busy || !prepared}
+        {(!locked || lockers.some((locker) => locker.canStop)) && (
+          <button type="button" className="button danger" disabled={busy || !prepared || (locked && !selectedLocker)}
             onClick={() => void recycle(selectedLocker?.key ?? null)}>
             {busy ? "Подожди…" : locked ? "Завершить и повторить" : "В Корзину"}
           </button>
-        ) : null}
+        )}
       </div>
     </dialog>
   );

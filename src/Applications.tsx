@@ -1,5 +1,5 @@
 import {
-  ArrowDown, ArrowUpRight, Box, Database, Folder, FolderOpen, Gauge, Info, LaptopMinimal,
+  ArrowDown, ArrowUpRight, Folder, FolderOpen, Info,
   RefreshCw, Search, Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -88,6 +88,7 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
     (source === "all" || app.source === source)
     && [app.name, app.publisher, app.version].join(" ").toLowerCase().includes(key));
   const reported = (app: InstalledApp) => measurements[app.id]?.bytes ?? app.reportedBytes ?? -1;
+  const largest = catalog.apps.reduce((maximum, app) => Math.max(maximum, reported(app)), 0);
   apps.sort((a, b) => sort === "size"
     ? reported(b) - reported(a) || a.name.localeCompare(b.name, "ru")
     : a.name.localeCompare(b.name, "ru"));
@@ -121,7 +122,7 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
         <div className="page-heading app-page-heading">
           <div>
             <h1>Приложения</h1>
-            <p><LaptopMinimal size={15} /> Установленные программы и их папки</p>
+            <p>Папки установки и локальные данные</p>
           </div>
           <button type="button" className="button secondary" onClick={onSettings}>
             <Settings size={15} /> Настройки Windows
@@ -140,22 +141,22 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
         {uninstalling && <div className="scan-progress" role="status"><span className="scan-spinner"
           aria-hidden="true" /><div><strong>Ожидаю завершения удаления</strong></div></div>}
         <div className="metrics apps-metrics">
-          <div className="metric"><span className="metric-icon purple"><Box size={17} /></span>
+          <div className="metric">
             <div><span>Программы</span><strong>{loading ? "—" : count(catalog.apps.length)}</strong>
               <small>Классические и Store</small></div>
           </div>
-          <div className="metric"><span className="metric-icon blue"><Gauge size={17} /></span>
-            <div><span>Измерены папки</span><strong>{count(measured.length)}</strong>
-              <small>приложений</small></div>
+          <div className="metric">
+            <div><span>Измерено программ</span><strong>{count(measured.length)}</strong>
+              <small>По связанным папкам</small></div>
           </div>
-          <div className="metric"><span className="metric-icon teal"><Database size={16} /></span>
+          <div className="metric">
             <div><span>Объём по замерам</span><strong>{measured.length ? size(known) : "—"}</strong>
               <small>Файлы и локальные данные</small></div>
           </div>
         </div>
 
         <section className="panel list-panel applications-list">
-          <div className="panel-heading"><div className="panel-title"><Box size={18} /><h2>Список программ</h2></div>
+          <div className="panel-heading"><h2>Список программ</h2>
             <div className="list-tools">
               <label className="search"><Search size={16} aria-hidden="true" />
                 <input aria-label="Поиск приложений" placeholder="Поиск приложений" value={query} type="search"
@@ -197,12 +198,19 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
                       <small>{[app.publisher, app.version].filter(Boolean).join(" · ") || "Издатель не указан"}</small></span>
                   </button></td>
                   <td className="app-source-column"><span className="source-tag">{app.source === "store" ? "Store" : "Win32"}</span></td>
-                  <td className="numeric"><AppSizeValue app={app} measurement={measurements[app.id]} /></td>
+                  <td className="numeric">
+                    <AppSizeValue app={app} measurement={measurements[app.id]} />
+                    {largest > 0 && reported(app) > 0 && (
+                      <span className="app-size-meter" aria-hidden="true">
+                        <span style={{ width: `${reported(app) / largest * 100}%` }} />
+                      </span>
+                    )}
+                  </td>
                   <td className="app-action-column">{appAction(app)}</td>
                 </tr>
               ))}
               {apps.length === 0 && <tr><td className="empty-row" colSpan={4}>
-                {loading ? "Получаю список программ…" : key || source !== "all" ? "По этим фильтрам ничего не найдено." : "Windows не вернула список программ."}
+                {loading ? "Получаю список программ…" : key || source !== "all" ? "По этим фильтрам ничего не найдено" : "Windows не вернула список программ"}
               </td></tr>}
               </tbody>
             </table>

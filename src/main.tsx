@@ -1,11 +1,11 @@
 import { createRoot } from "react-dom/client";
 import {
-  ArrowDown, ArrowLeft, ArrowUpRight, Box, ChevronRight, Clock3, Database, File, Files,
-  Folder, FolderOpen, Gauge, HardDrive, History, Info, LayoutGrid, ListFilter, ScanLine, Search,
+  ArrowDown, ArrowLeft, ArrowUpRight, Box, ChevronRight, Clock3, File,
+  Folder, FolderOpen, Gauge, HardDrive, Info, LayoutGrid, ScanLine, Search,
   ShieldCheck, Trash2, X,
 } from "lucide-react";
 import {
-  useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode,
+  useEffect, useMemo, useRef, useState, type ReactNode,
 } from "react";
 import {
   api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoFolderAt, demoScan,
@@ -271,7 +271,7 @@ function App() {
     <div className="app">
       <header className="titlebar">
         <div className="app-title">
-          <div className="app-logo" aria-hidden="true"><LayoutGrid size={18} strokeWidth={2.25} /></div>
+          <div className="app-logo" aria-hidden="true"><LayoutGrid size={19} /></div>
           <span>Анализатор диска</span>
         </div>
         <div className="title-actions">
@@ -336,7 +336,7 @@ function App() {
                 );
               })}
             </div>
-            <h2 className="side-heading history-heading"><History size={15} /> История</h2>
+            <h2 className="side-heading history-heading">История</h2>
             <div className="history">
               {history.length === 0 && <p>Здесь появятся завершённые сканирования.</p>}
               {history.map((item) => (
@@ -360,7 +360,7 @@ function App() {
         ) : <>
         <main className="main" aria-busy={busy}>
           <div className="page-heading">
-            <div><h1>Обзор хранилища</h1><p title={scan.root}><HardDrive size={15} />{scan.root}</p></div>
+            <div><h1>Обзор хранилища</h1><p className="volume-path" title={scan.root}><HardDrive size={16} />{scan.root}</p></div>
             {!demo && <span className="scan-date"><Clock3 size={14} />{scanDate(scan.createdAt)}</span>}
           </div>
 
@@ -376,16 +376,13 @@ function App() {
 
           <div className="metrics">
             <div className="metric">
-              <span className="metric-icon purple"><Database size={16} /></span>
               <div><span>Учтено на диске</span><strong>{size(scan.bytes)}</strong>
                 <small>{capacity ? `из ${size(capacity.total)}` : "в выбранной папке"}</small></div>
             </div>
             <div className="metric">
-              <span className="metric-icon blue"><Files size={16} /></span>
               <div><span>Файлы</span><strong>{count(scan.files)}</strong><small>{count(scan.folders)} папок</small></div>
             </div>
             <div className="metric">
-              <span className="metric-icon teal"><Clock3 size={16} /></span>
               <div><span>Время сканирования</span><strong>{elapsed}</strong>
                 <small title={scan.estimatedFiles ? `Оценка размера для ${count(scan.estimatedFiles)} файлов` : undefined}>
                   {scan.skipped ? `Пропущено: ${count(scan.skipped)}` : scan.estimatedFiles ? `Оценок: ${count(scan.estimatedFiles)}` : "Обход завершён"}
@@ -395,16 +392,16 @@ function App() {
 
           <section className="panel map-panel">
             <div className="panel-heading">
-              <div className="panel-title"><LayoutGrid size={17} /><h2>Карта диска</h2></div>
-              <span className="quiet">{filtering ? unfiltered.folder.name : "Площадь пропорциональна размеру"}</span>
+              <h2>Карта диска</h2>
+              <span className="quiet" title={unfiltered.folder.path}>{filtering ? unfiltered.folder.name : "Крупнейшие объекты"}</span>
             </div>
             <Treemap items={unfiltered.items} selected={selected.id} onOpen={openEntry}
-              empty="Здесь нет объектов с ненулевым размером" />
+              totalBytes={unfiltered.folder.bytes} empty="Здесь нет объектов с ненулевым размером" />
           </section>
 
           <section className="panel list-panel">
             <div className="panel-heading list-heading">
-              <div className="panel-title"><ListFilter size={17} /><h2>Файлы и папки</h2></div>
+              <h2>Файлы и папки</h2>
               <div className="search">
                 <Search size={16} aria-hidden="true" />
                 <input aria-label="Поиск по отчёту" placeholder="Поиск по отчёту" value={search}
@@ -454,7 +451,7 @@ function App() {
                       </tr>
                     );
                   })}
-                  {view.items.length === 0 && <tr><td className="empty-row" colSpan={4}>Объекты не найдены.</td></tr>}
+                  {view.items.length === 0 && <tr><td className="empty-row" colSpan={4}>Объекты не найдены</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -492,14 +489,14 @@ function App() {
                   </button>
                 );
               })}
-              {totals.length === 0 && <p className="quiet">Данных о файлах пока нет.</p>}
+              {totals.length === 0 && <p className="quiet">Данных о файлах пока нет</p>}
             </div>
           </section>
 
           <section className="panel detail-panel">
             <div className="panel-heading"><h2>Сведения</h2></div>
             <div className="detail-object">
-              <div className="detail-icon" style={{ "--detail-color": selectedRule.color } as CSSProperties}>
+              <div className="detail-icon">
                 {selected.directory ? <Folder size={21} /> : <File size={21} />}
               </div>
               <div><strong title={selected.name}>{selected.name}</strong><span>{selectedRule.label}</span></div>

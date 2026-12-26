@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Folder picker for the local disk inspector.",
+  "windows": ["main"],
+  "permissions": ["dialog:allow-open"]
+}

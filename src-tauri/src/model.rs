@@ -1,0 +1,67 @@
+use serde::Serialize;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Drive {
+    pub path: String,
+    pub label: String,
+    pub total: u64,
+    pub free: u64,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+    pub skipped: u64,
+    pub current_path: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scan {
+    pub id: i64,
+    pub root_id: i64,
+    pub root: String,
+    pub created_at: i64,
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+    pub logical_bytes: u64,
+    pub skipped: u64,
+    pub estimated_files: u64,
+    pub duration_ms: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: String,
+    pub path: String,
+    pub directory: bool,
+    pub bytes: u64,
+    pub logical_bytes: u64,
+    pub rule: String,
+    pub estimated: bool,
+    pub shared: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryTotal {
+    pub category: String,
+    pub bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderView {
+    pub folder: Entry,
+    pub breadcrumbs: Vec<Entry>,
+    pub items: Vec<Entry>,
+    pub matching: usize,
+}

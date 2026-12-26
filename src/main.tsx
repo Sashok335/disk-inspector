@@ -1,0 +1,424 @@
+import { createRoot } from "react-dom/client";
+import {
+  ArrowDown, ArrowLeft, ArrowUpRight, ChevronRight, Clock3, Database, File, Files,
+  Folder, FolderOpen, HardDrive, History, Info, LayoutGrid, ListFilter, ScanLine, Search,
+  ShieldCheck, X,
+} from "lucide-react";
+import {
+  useEffect, useState, type CSSProperties, type ReactNode,
+} from "react";
+import {
+  api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoScan,
+  desktop, scanDate, size, type CategoryTotal, type Drive, type Entry, type FolderView,
+  type Progress, type Scan,
+} from "./data";
+import { Treemap } from "./Treemap";
+import "./styles.css";
+
+const initialLimit = 120;
+const pageLimit = 600;
+const historyLimit = 8;
+
+function message(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function IconButton({ label, children, onClick, disabled }: {
+  label: string;
+  children: ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return <button className="icon-button" type="button" onClick={onClick} disabled={disabled}
+    title={label} aria-label={label}>{children}</button>;
+}
+
+function App() {
+  const [drives, setDrives] = useState<Drive[]>(desktop ? [] : [demoDrive]);
+  const [drivePath, setDrivePath] = useState(desktop ? "" : demoDrive.path);
+  const [history, setHistory] = useState<Scan[]>([]);
+  const [scan, setScan] = useState(demoScan);
+  const [folderId, setFolderId] = useState(demoScan.rootId);
+  const [view, setView] = useState<FolderView>(() => demoFolder(demoScan.rootId, "", null, initialLimit));
+  const [unfiltered, setUnfiltered] = useState<FolderView>(view);
+  const [totals, setTotals] = useState<CategoryTotal[]>(demoCategories);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [search, setSearch] = useState("");
+  const [searchKey, setSearchKey] = useState("");
+  const [category, setCategory] = useState<string | null>(null);
+  const [limit, setLimit] = useState(initialLimit);
+  const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const demo = scan.id === 0;
+  const selected = view.items.find((item) => item.id === selectedId) ?? view.items[0] ?? view.folder;
+  const selectedRule = classification(selected.rule);
+  const filtering = searchKey.trim().length > 0 || category !== null;
+
+  function showScan(next: Scan) {
+    setScan(next);
+    setFolderId(next.rootId);
+    setSelectedId(null);
+    setSearch("");
+    setSearchKey("");
+    setCategory(null);
+    setLimit(initialLimit);
+  }
+
+  useEffect(() => {
+    if (!desktop) return;
+    let active = true;
+    void api.drives().then((items) => {
+      if (!active) return;
+      setDrives(items);
+      setDrivePath(items[0]?.path ?? "");
+    }).catch((error: unknown) => active && setNotice({ text: message(error), error: true }));
+    void api.history().then((items) => {
+      if (!active) return;
+      setHistory(items);
+      if (items[0]) showScan(items[0]);
+    }).catch((error: unknown) => active && setNotice({ text: message(error), error: true }));
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchKey(search), 200);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    let active = true;
+    if (scan.id === 0) setTotals(demoCategories);
+    else void api.categories(scan.id).then((items) => {
+      if (active) setTotals(items);
+    }).catch((error: unknown) => active && setNotice({ text: message(error), error: true }));
+    return () => { active = false; };
+  }, [scan.id]);
+
+  useEffect(() => {
+    let active = true;
+    const render = (folder: FolderView) => {
+      if (!active) return;
+      setView(folder);
+      if (!searchKey.trim() && category === null) setUnfiltered(folder);
+    };
+    if (scan.id === 0) render(demoFolder(folderId, searchKey, category, limit));
+    else void api.folder(scan.id, folderId, searchKey, category, limit).then((folder) => {
+      render(folder);
+    }).catch((error: unknown) => active && setNotice({ text: message(error), error: true }));
+    return () => { active = false; };
+  }, [scan.id, folderId, searchKey, category, limit]);
+
+  function enter(folder: number) {
+    setFolderId(folder);
+    setSearch("");
+    setSearchKey("");
+    setCategory(null);
+    setSelectedId(null);
+    setLimit(initialLimit);
+  }
+
+  function openEntry(entry: Entry) {
+    if (entry.directory) enter(entry.id);
+    else setSelectedId(entry.id);
+  }
+
+  async function startScan(path: string) {
+    if (!desktop) {
+      setNotice({ text: "Сканирование доступно в приложении Disk Inspector. Здесь открыта демонстрация." });
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    setProgress(null);
+    setNotice(null);
+    try {
+      const result = await api.scan(path, setProgress);
+      if (result) {
+        setHistory((previous) => [result, ...previous].slice(0, historyLimit));
+        showScan(result);
+        const freshDrives = await api.drives().catch(() => undefined);
+        if (freshDrives) setDrives(freshDrives);
+      } else {
+        setNotice({ text: "Сканирование остановлено. Предыдущий отчёт доступен." });
+      }
+    } catch (error) {
+      setNotice({ text: message(error), error: true });
+    } finally {
+      setBusy(false);
+      setCancelling(false);
+    }
+  }
+
+  async function chooseFolder() {
+    if (!desktop) {
+      setNotice({ text: "Выбор папки доступен в приложении Disk Inspector." });
+      return;
+    }
+    try {
+      const path = await api.pickFolder();
+      if (typeof path === "string") await startScan(path);
+    } catch (error) {
+      setNotice({ text: message(error), error: true });
+    }
+  }
+
+  async function cancel() {
+    setCancelling(true);
+    try {
+      await api.cancel();
+    } catch (error) {
+      setCancelling(false);
+      setNotice({ text: message(error), error: true });
+    }
+  }
+
+  async function reveal() {
+    if (demo) {
+      setNotice({ text: "Путь показан для примера. После сканирования здесь откроется реальный файл." });
+      return;
+    }
+    try {
+      await api.reveal(scan.id, selected.id);
+    } catch (error) {
+      setNotice({ text: message(error), error: true });
+    }
+  }
+
+  const listedDrives = drives.length ? drives : (demo ? [demoDrive] : []);
+  const capacity = demo ? demoDrive : drives.find((drive) => drive.path === scan.root);
+  const isWindows = navigator.userAgent.includes("Windows") || demo;
+  const elapsed = scan.durationMs < 1000
+    ? `${count(scan.durationMs)} мс`
+    : `${count(Math.round(scan.durationMs / 1000))} с`;
+
+  return (
+    <div className="app">
+      <header className="titlebar">
+        <div className="app-title">
+          <div className="app-logo" aria-hidden="true"><LayoutGrid size={18} strokeWidth={2.25} /></div>
+          <span>Анализатор диска</span>
+        </div>
+        <div className="title-actions">
+          <span className={demo ? "state-pill demo" : "state-pill"}>
+            <i aria-hidden="true" />{demo ? "Демо-данные" : "Локальный отчёт"}
+          </span>
+          <button type="button" className="button secondary" onClick={() => void chooseFolder()} disabled={busy}>
+            <FolderOpen size={16} /> Выбрать папку
+          </button>
+          {busy ? (
+            <button type="button" className="button primary" onClick={() => void cancel()} disabled={cancelling}>
+              <X size={16} /> {cancelling ? "Останавливаю…" : "Остановить"}
+            </button>
+          ) : (
+            <button type="button" className="button primary" onClick={() => void (drivePath ? startScan(drivePath) : chooseFolder())}>
+              <ScanLine size={17} /> Сканировать
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="workspace">
+        <aside className="sidebar" aria-label="Диски и история">
+          <div className="side-content">
+            <h2 className="side-heading">Диски</h2>
+            <div className="drive-list">
+              {listedDrives.map((drive) => {
+                const active = drive.path === (drivePath || demoDrive.path);
+                const used = Math.max(0, drive.total - drive.free);
+                const percent = drive.total ? used / drive.total * 100 : 0;
+                return (
+                  <button type="button" key={drive.path} className={active ? "drive active" : "drive"}
+                    onClick={() => setDrivePath(drive.path)} aria-pressed={active}>
+                    <span className="drive-title"><span className="drive-icon"><HardDrive size={17} /></span>
+                      <strong>{drive.label}</strong></span>
+                    <span className="usage-track"><span style={{ width: `${percent}%` }} /></span>
+                    <span className="drive-caption">Свободно {size(drive.free)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <h2 className="side-heading history-heading"><History size={15} /> История</h2>
+            <div className="history">
+              {history.length === 0 && <p>Здесь появятся завершённые сканирования.</p>}
+              {history.map((item) => (
+                <button type="button" key={item.id} className={item.id === scan.id ? "history-item active" : "history-item"}
+                  onClick={() => showScan(item)} aria-pressed={item.id === scan.id}>
+                  <Clock3 size={15} />
+                  <span><strong title={item.root}>{item.root}</strong><small>{scanDate(item.createdAt)}</small></span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="privacy"><ShieldCheck size={17} /><span>Файлы остаются на устройстве</span></div>
+        </aside>
+
+        <main className="main" aria-busy={busy}>
+          <div className="page-heading">
+            <div><h1>Обзор хранилища</h1><p title={scan.root}><HardDrive size={15} />{scan.root}</p></div>
+            {!demo && <span className="scan-date"><Clock3 size={14} />{scanDate(scan.createdAt)}</span>}
+          </div>
+
+          {notice && (
+            <div className={notice.error ? "notice error" : "notice"} role={notice.error ? "alert" : "status"}>
+              <Info size={17} /><span>{notice.text}</span>
+              <IconButton label="Закрыть сообщение" onClick={() => setNotice(null)}><X size={15} /></IconButton>
+            </div>
+          )}
+          {busy && (
+            <div className="scan-progress" role="status" aria-live="polite">
+              <span className="scan-spinner" aria-hidden="true" />
+              <div><strong>{cancelling ? "Останавливаю сканирование" : "Сканирую файлы"}</strong>
+                <small title={progress?.currentPath}>{progress?.currentPath || "Открываю папку…"}</small></div>
+              {progress && <span className="progress-stats">{count(progress.files)} файлов · {size(progress.bytes)}</span>}
+            </div>
+          )}
+
+          <div className="metrics">
+            <div className="metric">
+              <span className="metric-icon purple"><Database size={16} /></span>
+              <div><span>Учтено на диске</span><strong>{size(scan.bytes)}</strong>
+                <small>{capacity ? `из ${size(capacity.total)}` : "в выбранной папке"}</small></div>
+            </div>
+            <div className="metric">
+              <span className="metric-icon blue"><Files size={16} /></span>
+              <div><span>Файлы</span><strong>{count(scan.files)}</strong><small>{count(scan.folders)} папок</small></div>
+            </div>
+            <div className="metric">
+              <span className="metric-icon teal"><Clock3 size={16} /></span>
+              <div><span>Время сканирования</span><strong>{elapsed}</strong>
+                <small title={scan.estimatedFiles ? `Оценка размера для ${count(scan.estimatedFiles)} файлов` : undefined}>
+                  {scan.skipped ? `Пропущено: ${count(scan.skipped)}` : scan.estimatedFiles ? `Оценок: ${count(scan.estimatedFiles)}` : "Обход завершён"}
+                </small></div>
+            </div>
+          </div>
+
+          <section className="panel map-panel">
+            <div className="panel-heading">
+              <div className="panel-title"><LayoutGrid size={17} /><h2>Карта диска</h2></div>
+              <span className="quiet">{filtering ? unfiltered.folder.name : "Площадь пропорциональна размеру"}</span>
+            </div>
+            <Treemap items={unfiltered.items} selected={selected.id} onOpen={openEntry}
+              empty="Здесь нет объектов с ненулевым размером" />
+          </section>
+
+          <section className="panel list-panel">
+            <div className="panel-heading list-heading">
+              <div className="panel-title"><ListFilter size={17} /><h2>Файлы и папки</h2></div>
+              <div className="search">
+                <Search size={16} aria-hidden="true" />
+                <input aria-label="Поиск по отчёту" placeholder="Поиск по отчёту" value={search}
+                  onChange={(event) => { setSearch(event.target.value); setLimit(initialLimit); }} />
+                {search && <IconButton label="Очистить поиск" onClick={() => { setSearch(""); setSearchKey(""); }}>
+                  <X size={14} /></IconButton>}
+              </div>
+            </div>
+            <div className="list-context">
+              {filtering ? (
+                <button type="button" className="text-button" onClick={() => enter(view.folder.id)}>
+                  <ArrowLeft size={14} /> Сбросить фильтры <span className="quiet">· {count(view.matching)}</span>
+                </button>
+              ) : (
+                <nav aria-label="Путь к папке" className="breadcrumbs">
+                  {view.breadcrumbs.map((folder) => (
+                    <span key={folder.id}><button type="button" onClick={() => enter(folder.id)}
+                      title={folder.path}>{folder.name}</button><ChevronRight size={13} /></span>
+                  ))}
+                  <strong title={view.folder.path}>{view.folder.name}</strong>
+                </nav>
+              )}
+            </div>
+            <div className="table-scroll">
+              <table>
+                <thead><tr><th>Название</th><th>Категория</th><th className="numeric" aria-sort="descending">
+                  <span>На диске <ArrowDown size={12} /></span></th><th className="open-column"><span className="sr-only">Действие</span></th></tr></thead>
+                <tbody>
+                  {view.items.map((entry) => {
+                    const info = classification(entry.rule);
+                    const Icon = entry.directory ? Folder : File;
+                    return (
+                      <tr key={entry.id} className={entry.id === selected.id ? "selected" : undefined}
+                        onDoubleClick={() => openEntry(entry)}>
+                        <td><button className="item-name" type="button" title={entry.path}
+                          onClick={() => setSelectedId(entry.id)} aria-pressed={entry.id === selected.id}>
+                          <Icon size={16} aria-hidden="true" /><span>{entry.name}</span></button></td>
+                        <td><span className="table-category"><i style={{ backgroundColor: info.color }} />{info.label}</span></td>
+                        <td className="numeric">{size(entry.bytes)}</td>
+                        <td className="open-column">{entry.directory && (
+                          <IconButton label={`Открыть папку ${entry.name}`} onClick={() => enter(entry.id)}>
+                            <ChevronRight size={17} /></IconButton>
+                        )}</td>
+                      </tr>
+                    );
+                  })}
+                  {view.items.length === 0 && <tr><td className="empty-row" colSpan={4}>Объекты не найдены.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            {view.matching > view.items.length && (
+              <div className="table-footer">
+                <span>Показано {count(view.items.length)} из {count(view.matching)}</span>
+                {limit < pageLimit && <button type="button" className="text-button" onClick={() => setLimit(Math.min(limit + initialLimit, pageLimit))}>
+                  Показать ещё <ChevronRight size={14} /></button>}
+              </div>
+            )}
+          </section>
+        </main>
+
+        <aside className="inspector" aria-label="Сведения об отчёте">
+          <section className="panel category-panel">
+            <div className="panel-heading"><div className="panel-title"><h2>По категориям</h2></div>
+              <span className="quiet">Весь отчёт</span></div>
+            <div className="category-chart">
+              {totals.filter((item) => item.bytes > 0).map((item) => (
+                <span key={item.category} style={{ background: categories[item.category]?.color ?? categories.other.color,
+                  flexGrow: item.bytes }} title={`${categories[item.category]?.label ?? item.category} · ${size(item.bytes)}`} />
+              ))}
+            </div>
+            <div className="category-list">
+              {totals.map((entry) => {
+                const info = categories[entry.category] ?? categories.other;
+                return (
+                  <button type="button" key={entry.category} className={category === entry.category ? "category active" : "category"}
+                    aria-pressed={category === entry.category} onClick={() => {
+                      setCategory(category === entry.category ? null : entry.category);
+                      setLimit(initialLimit);
+                    }}>
+                    <span className="category-name"><i style={{ background: info.color }} />{info.label}</span>
+                    <strong>{size(entry.bytes)}</strong>
+                  </button>
+                );
+              })}
+              {totals.length === 0 && <p className="quiet">Данных о файлах пока нет.</p>}
+            </div>
+          </section>
+
+          <section className="panel detail-panel">
+            <div className="panel-heading"><h2>Сведения</h2></div>
+            <div className="detail-object">
+              <div className="detail-icon" style={{ "--detail-color": selectedRule.color } as CSSProperties}>
+                {selected.directory ? <Folder size={21} /> : <File size={21} />}
+              </div>
+              <div><strong title={selected.name}>{selected.name}</strong><span>{selectedRule.label}</span></div>
+            </div>
+            <div className="detail-path" title={selected.path}>{selected.path}</div>
+            <dl className="detail-sizes">
+              <div><dt>На диске</dt><dd>{size(selected.bytes)}</dd></div>
+              <div><dt>Логический размер</dt><dd>{size(selected.logicalBytes)}</dd></div>
+            </dl>
+            <div className="explanation"><Info size={16} /><p>{selectedRule.detail}
+              {selected.estimated && <span>Часть объёма оценена по доступным метаданным.</span>}
+              {selected.shared && <span>Эти данные уже учтены по другой жёсткой ссылке.</span>}</p></div>
+            <button type="button" className="button secondary reveal" onClick={() => void reveal()}>
+              <FolderOpen size={16} /> {isWindows ? "Показать в Проводнике" : "Показать в файловом менеджере"}
+              <ArrowUpRight size={14} />
+            </button>
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<App />);

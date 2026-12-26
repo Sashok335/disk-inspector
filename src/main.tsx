@@ -2,10 +2,10 @@ import { createRoot } from "react-dom/client";
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, Box, ChevronRight, Clock3, File,
   Folder, FolderOpen, Gauge, HardDrive, Info, LayoutGrid, ScanLine, Search,
-  ShieldCheck, Trash2, X,
+  Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
 import {
-  useEffect, useMemo, useRef, useState, type ReactNode,
+  useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode,
 } from "react";
 import {
   api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoFolderAt, demoScan,
@@ -13,6 +13,7 @@ import {
   type Progress, type Scan,
 } from "./data";
 import { Treemap } from "./Treemap";
+import { Appearance, useAppearance } from "./Appearance";
 import { Applications } from "./Applications";
 import { FileCleanup } from "./FileCleanup";
 import {
@@ -24,6 +25,7 @@ import "./styles.css";
 const initialLimit = 120;
 const pageLimit = 600;
 const historyLimit = 8;
+type Tab = "disk" | "apps" | "settings";
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -40,6 +42,7 @@ function IconButton({ label, children, onClick, disabled }: {
 }
 
 function App() {
+  const appearance = useAppearance();
   const [drives, setDrives] = useState<Drive[]>(desktop ? [] : [demoDrive]);
   const [drivePath, setDrivePath] = useState(desktop ? "" : demoDrive.path);
   const [history, setHistory] = useState<Scan[]>([]);
@@ -59,7 +62,7 @@ function App() {
   const [notice, setNotice] = useState<Notice>(null);
   const [cleanupTarget, setCleanupTarget] = useState<{ entry: Entry; scanId: number; owner?: string } | null>(null);
   const [recycled, setRecycled] = useState<Set<string>>(() => new Set());
-  const [tab, setTab] = useState<"disk" | "apps">("disk");
+  const [tab, setTab] = useState<Tab>("disk");
   const [appId, setAppId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const scanInFlight = useRef(false);
@@ -209,13 +212,13 @@ function App() {
     }
   }
 
-  function navigate(next: "disk" | "apps") {
+  function navigate(next: Tab) {
     if (next === tab) return;
     setTab(next);
     setNotice(null);
   }
 
-  async function settings() {
+  async function openWindowsSettings() {
     if (!desktop) {
       setNotice({ text: "В Windows эта кнопка откроет страницу установленных приложений." });
       return;
@@ -274,7 +277,7 @@ function App() {
           <div className="app-logo" aria-hidden="true"><LayoutGrid size={19} /></div>
           <span>Анализатор диска</span>
         </div>
-        <div className="title-actions">
+        {tab !== "settings" && <div className="title-actions">
           <span className={showingDemo ? "state-pill demo" : "state-pill"}>
             <i aria-hidden="true" />{showingDemo ? "Демо-данные" : "Локальные данные"}
           </span>
@@ -304,18 +307,21 @@ function App() {
               <ScanLine size={17} /> Сканировать
             </button>
           )}</>}
-        </div>
+        </div>}
       </header>
 
       <div className="workspace">
         <aside className="sidebar" aria-label="Навигация">
-          <div className="side-content">
+          <div className={tab === "disk" ? "side-content with-drives" : "side-content"}>
             <nav className="sections" aria-label="Разделы">
               <button type="button" aria-current={tab === "disk" ? "page" : undefined} onClick={() => navigate("disk")}>
                 <HardDrive size={17} /> Хранилище
               </button>
               <button type="button" aria-current={tab === "apps" ? "page" : undefined} onClick={() => navigate("apps")}>
                 <Box size={17} /> Приложения
+              </button>
+              <button type="button" aria-current={tab === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>
+                <Settings size={17} /> Настройки
               </button>
             </nav>
             {tab === "disk" && <>
@@ -352,10 +358,12 @@ function App() {
           <div className="privacy"><ShieldCheck size={17} /><span>Файлы остаются на устройстве</span></div>
         </aside>
 
-        {tab === "apps" ? (
+        {tab === "settings" ? (
+          <Appearance {...appearance} />
+        ) : tab === "apps" ? (
           <Applications state={application} selectedId={appId} onSelect={setAppId} notice={noticePanel}
             onInspect={(app, index) => void inspectApp(app, index)}
-            onReveal={(app, index) => void revealApp(app, index)} onSettings={() => void settings()}
+            onReveal={(app, index) => void revealApp(app, index)} onSettings={() => void openWindowsSettings()}
             revealLabel={isWindows ? "Показать в Проводнике" : "Открыть папку"} />
         ) : <>
         <main className="main" aria-busy={busy}>
@@ -441,7 +449,7 @@ function App() {
                           onClick={() => setSelectedId(entry.id)} aria-pressed={entry.id === selected.id}>
                           <Icon size={16} aria-hidden="true" /><span>{entry.name}</span></button></td>
                         <td><span className="table-category" title={appOwner ? `${info.label} · ${appOwner.app.name}` : info.label}>
-                          <i style={{ backgroundColor: info.color }} /><span>{info.label}</span>
+                          <i style={{ "--category-color": info.color } as CSSProperties} /><span>{info.label}</span>
                           {appOwner && <small>{appOwner.app.name}</small>}</span></td>
                         <td className="numeric">{recycled.has(`${scan.id}:${entry.id}`) ? "В Корзине" : size(entry.bytes)}</td>
                         <td className="open-column">{entry.directory && (
@@ -471,8 +479,8 @@ function App() {
               <span className="quiet">Весь отчёт</span></div>
             <div className="category-chart">
               {totals.filter((item) => item.bytes > 0).map((item) => (
-                <span key={item.category} style={{ background: categories[item.category]?.color ?? categories.other.color,
-                  flexGrow: item.bytes }} title={`${categories[item.category]?.label ?? item.category} · ${size(item.bytes)}`} />
+                <span key={item.category} style={{ "--category-color": categories[item.category]?.color ?? categories.other.color,
+                  flexGrow: item.bytes } as CSSProperties} title={`${categories[item.category]?.label ?? item.category} · ${size(item.bytes)}`} />
               ))}
             </div>
             <div className="category-list">
@@ -484,7 +492,7 @@ function App() {
                       setCategory(category === entry.category ? null : entry.category);
                       setLimit(initialLimit);
                     }}>
-                    <span className="category-name"><i style={{ background: info.color }} />{info.label}</span>
+                    <span className="category-name"><i style={{ "--category-color": info.color } as CSSProperties} />{info.label}</span>
                     <strong>{size(entry.bytes)}</strong>
                   </button>
                 );

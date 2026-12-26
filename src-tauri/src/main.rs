@@ -1,5 +1,6 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
+mod apps;
 mod classify;
 mod model;
 mod platform;
@@ -19,6 +20,9 @@ use tauri::{ipc::Channel, Manager, State};
 struct Engine {
     database: PathBuf,
     current: Mutex<Option<Arc<AtomicBool>>>,
+    catalog: Mutex<apps::Catalog>,
+    measuring: Mutex<Option<Arc<AtomicBool>>>,
+    uninstalling: AtomicBool,
 }
 
 async fn background<T: Send + 'static>(
@@ -127,17 +131,148 @@ async fn reveal_entry(
     .await
 }
 
+#[tauri::command]
+async fn installed_apps(engine: State<'_, Engine>) -> Result<apps::Catalog, String> {
+    let catalog = background(|| Ok(apps::discover())).await?;
+    *engine.catalog.lock().map_err(|error| error.to_string())? = catalog.clone();
+    Ok(catalog)
+}
+
+#[tauri::command]
+async fn measure_apps(
+    engine: State<'_, Engine>,
+    app_id: Option<String>,
+    progress: Channel<apps::MeasureUpdate>,
+) -> Result<Vec<apps::AppSize>, String> {
+    let catalog = engine
+        .catalog
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    {
+        let mut current = engine.measuring.lock().map_err(|error| error.to_string())?;
+        if current.is_some() {
+            return Err("Измерение размеров приложений уже запущено.".into());
+        }
+        *current = Some(Arc::clone(&cancelled));
+    }
+    let result = background(move || {
+        Ok(apps::measure(
+            &catalog.apps,
+            app_id.as_deref(),
+            &cancelled,
+            |update| {
+                let _ = progress.send(update);
+            },
+        ))
+    })
+    .await;
+    *engine.measuring.lock().map_err(|error| error.to_string())? = None;
+    result
+}
+
+#[tauri::command]
+fn cancel_measurement(engine: State<'_, Engine>) -> Result<(), String> {
+    let current = engine.measuring.lock().map_err(|error| error.to_string())?;
+    if let Some(flag) = current.as_ref() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn uninstall_app(
+    engine: State<'_, Engine>,
+    app_id: String,
+) -> Result<apps::RemovalResult, String> {
+    if !engine
+        .catalog
+        .lock()
+        .map_err(|error| error.to_string())?
+        .apps
+        .iter()
+        .any(|app| app.id == app_id && app.action == "uninstall")
+    {
+        return Err("Удаление этого приложения через программу недоступно.".into());
+    }
+    if engine.uninstalling.swap(true, Ordering::AcqRel) {
+        return Err("Сначала заверши уже запущенное удаление.".into());
+    }
+    let result = background(move || apps::uninstall(&app_id)).await;
+    engine.uninstalling.store(false, Ordering::Release);
+    result
+}
+
+#[tauri::command]
+async fn open_apps_settings() -> Result<(), String> {
+    background(apps::open_settings).await
+}
+
+#[tauri::command]
+async fn app_folder(
+    engine: State<'_, Engine>,
+    app_id: String,
+    location: usize,
+    scan_id: i64,
+) -> Result<Option<i64>, String> {
+    let path = apps::path_for(
+        &engine
+            .catalog
+            .lock()
+            .map_err(|error| error.to_string())?
+            .apps,
+        &app_id,
+        location,
+    )?;
+    let database = engine.database.clone();
+    background(move || {
+        store::find_folder(&database, scan_id, &platform::display_path(&path))
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reveal_app_folder(
+    engine: State<'_, Engine>,
+    app_id: String,
+    location: usize,
+) -> Result<(), String> {
+    let path = apps::path_for(
+        &engine
+            .catalog
+            .lock()
+            .map_err(|error| error.to_string())?
+            .apps,
+        &app_id,
+        location,
+    )?;
+    background(move || platform::reveal(&path)).await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let directory = app.path().app_local_data_dir()?;
+            let directory = if let Some(path) = std::env::var_os("DISK_INSPECTOR_PROFILE_DIR") {
+                let path = PathBuf::from(path);
+                if !path.is_absolute() {
+                    return Err("DISK_INSPECTOR_PROFILE_DIR must be an absolute path".into());
+                }
+                path
+            } else {
+                app.path().app_local_data_dir()?
+            };
             std::fs::create_dir_all(&directory)?;
             let database = directory.join("index.sqlite3");
             store::initialize(&database)?;
             app.manage(Engine {
                 database,
                 current: Mutex::new(None),
+                catalog: Mutex::new(apps::Catalog::default()),
+                measuring: Mutex::new(None),
+                uninstalling: AtomicBool::new(false),
             });
             Ok(())
         })
@@ -149,6 +284,13 @@ fn main() {
             scan_categories,
             folder_view,
             reveal_entry,
+            installed_apps,
+            measure_apps,
+            cancel_measurement,
+            uninstall_app,
+            open_apps_settings,
+            app_folder,
+            reveal_app_folder,
         ])
         .run(tauri::generate_context!())
         .expect("Disk Inspector could not start");

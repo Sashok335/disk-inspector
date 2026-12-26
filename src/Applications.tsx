@@ -1,0 +1,263 @@
+import {
+  ArrowDown, ArrowUpRight, Box, Database, Folder, FolderOpen, Gauge, Info, LaptopMinimal,
+  RefreshCw, Search, Settings, ShieldCheck, Trash2, X,
+} from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  evidenceLabel, roleLabel, type AppSize, type InstalledApp,
+} from "./applications-data";
+import { count, size } from "./data";
+import type { ApplicationState } from "./useApplications";
+
+type Props = {
+  state: ApplicationState;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  notice: ReactNode;
+  onInspect: (app: InstalledApp, index: number) => void;
+  onReveal: (app: InstalledApp, index: number) => void;
+  onSettings: () => void;
+  revealLabel: string;
+};
+
+function AppGlyph({ app, large = false }: { app: InstalledApp; large?: boolean }) {
+  const letter = Array.from(app.name.trim())[0]?.toUpperCase() ?? "·";
+  return <span aria-hidden="true" className={`app-glyph ${app.source} ${large ? "large" : ""}`}>{letter}</span>;
+}
+
+function AppSizeValue({ app, measurement }: { app: InstalledApp; measurement?: AppSize }) {
+  if (measurement?.bytes != null) {
+    return <span className="app-size-value"><strong>{size(measurement.bytes)}</strong>
+      <small>{measurement.partial ? "Частичный замер" : "Замер папок"}</small></span>;
+  }
+  if (app.reportedBytes != null) {
+    return <span className="app-size-value"><strong>{size(app.reportedBytes)}</strong>
+      <small>{measurement?.partial ? "Оценка · доступ ограничен" : "Оценка Windows"}</small></span>;
+  }
+  return <span className="app-size-value"><strong>—</strong>
+    <small>{measurement?.partial ? "Часть папок недоступна" : "Размер неизвестен"}</small></span>;
+}
+
+function UninstallDialog({ app, onDismiss, onConfirm }: {
+  app: InstalledApp;
+  onDismiss: () => void;
+  onConfirm: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, []);
+
+  return (
+    <dialog
+      className="uninstall-dialog"
+      ref={dialog}
+      aria-labelledby="uninstall-title"
+      aria-describedby="uninstall-description"
+      onCancel={(event) => { event.preventDefault(); onDismiss(); }}
+    >
+      <div className="dialog-header">
+        <div className="dialog-icon"><Trash2 size={21} /></div>
+        <button type="button" className="icon-button" aria-label="Закрыть" onClick={onDismiss}><X size={18} /></button>
+      </div>
+      <h2 id="uninstall-title">Удалить {app.name}?</h2>
+      {(app.publisher || app.version) && <p className="dialog-app-meta">{[app.publisher, app.version].filter(Boolean).join(" · ")}</p>}
+      <p id="uninstall-description">{app.source === "store"
+        ? "Windows удалит пакет из твоей учётной записи. Вместе с ним могут удалиться локальные данные приложения."
+        : "Запустится штатный деинсталлятор программы. Какие настройки и данные сохранятся, зависит от деинсталлятора."}</p>
+      <div className="dialog-actions">
+        <button type="button" className="button secondary" onClick={onDismiss} autoFocus>Отмена</button>
+        <button type="button" className="button danger" onClick={onConfirm}><Trash2 size={15} /> Удалить приложение</button>
+      </div>
+    </dialog>
+  );
+}
+
+export function Applications({ state, selectedId, onSelect, notice, onInspect, onReveal, onSettings, revealLabel }: Props) {
+  const [query, setQuery] = useState("");
+  const [source, setSource] = useState("all");
+  const [sort, setSort] = useState("size");
+  const [limit, setLimit] = useState(60);
+  const [confirm, setConfirm] = useState<InstalledApp | null>(null);
+  const { catalog, measurements, loading, measuring, progress, uninstalling } = state;
+  const disabled = loading || measuring || uninstalling !== null;
+  const key = query.trim().toLowerCase();
+  const apps = catalog.apps.filter((app) =>
+    (source === "all" || app.source === source)
+    && [app.name, app.publisher, app.version].join(" ").toLowerCase().includes(key));
+  const reported = (app: InstalledApp) => measurements[app.id]?.bytes ?? app.reportedBytes ?? -1;
+  apps.sort((a, b) => sort === "size"
+    ? reported(b) - reported(a) || a.name.localeCompare(b.name, "ru")
+    : a.name.localeCompare(b.name, "ru"));
+  const chosen = apps.find((item) => item.id === selectedId) ?? apps[0];
+  const measured = catalog.apps.map((app) => measurements[app.id]).filter((item) => item?.bytes != null);
+  const known = measured.reduce((total, item) => total + (item.bytes ?? 0), 0);
+  const hasMeasurable = catalog.apps.some((app) => app.locations.some((item) => !item.shared));
+
+  function action(app: InstalledApp) {
+    onSelect(app.id);
+    if (app.action === "uninstall") setConfirm(app);
+    if (app.action === "settings") onSettings();
+  }
+
+  function appAction(app: InstalledApp, wide = false) {
+    if (app.action === "protected") return <span className="protected"><ShieldCheck size={14} /> Защищено</span>;
+    const isRemoving = uninstalling === app.id;
+    return (
+      <button type="button" className={`button ${app.action === "uninstall" ? "danger-quiet" : "secondary"} ${wide ? "app-action-wide" : ""}`}
+        disabled={disabled} onClick={() => action(app)}
+        aria-label={app.action === "uninstall" ? `Удалить ${app.name}` : `Открыть параметры Windows для ${app.name}`}>
+        {app.action === "uninstall" ? <Trash2 size={15} /> : <Settings size={15} />}
+        {isRemoving ? "Удаление…" : app.action === "uninstall" ? "Удалить" : "Параметры"}
+      </button>
+    );
+  }
+
+  return (
+    <>
+      <main className="main apps-main" aria-busy={loading}>
+        <div className="page-heading app-page-heading">
+          <div>
+            <h1>Приложения</h1>
+            <p><LaptopMinimal size={15} /> Установленные программы и их папки</p>
+          </div>
+          <button type="button" className="button secondary" onClick={onSettings}>
+            <Settings size={15} /> Настройки Windows
+          </button>
+        </div>
+        {notice}
+        {catalog.warning && <div className="notice" role="status"><Info size={16} /><span>{catalog.warning}</span></div>}
+        {measuring && (
+          <div className="scan-progress" role="status">
+            <span className="scan-spinner" aria-hidden="true" />
+            <div><strong>{state.stopping ? "Останавливаю замер" : "Измеряю папки приложений"}</strong>
+              <small>{progress?.current || "Получаю список папок…"}</small></div>
+            {progress?.total ? <span className="progress-stats">{count(progress.completed)} из {count(progress.total)}</span> : null}
+          </div>
+        )}
+        {uninstalling && <div className="scan-progress" role="status"><span className="scan-spinner"
+          aria-hidden="true" /><div><strong>Ожидаю завершения удаления</strong></div></div>}
+        <div className="metrics apps-metrics">
+          <div className="metric"><span className="metric-icon purple"><Box size={17} /></span>
+            <div><span>Программы</span><strong>{loading ? "—" : count(catalog.apps.length)}</strong>
+              <small>Классические и Store</small></div>
+          </div>
+          <div className="metric"><span className="metric-icon blue"><Gauge size={17} /></span>
+            <div><span>Измерены папки</span><strong>{count(measured.length)}</strong>
+              <small>приложений</small></div>
+          </div>
+          <div className="metric"><span className="metric-icon teal"><Database size={16} /></span>
+            <div><span>Объём по замерам</span><strong>{measured.length ? size(known) : "—"}</strong>
+              <small>Файлы и локальные данные</small></div>
+          </div>
+        </div>
+
+        <section className="panel list-panel applications-list">
+          <div className="panel-heading"><div className="panel-title"><Box size={18} /><h2>Список программ</h2></div>
+            <div className="list-tools">
+              <label className="search"><Search size={16} aria-hidden="true" />
+                <input aria-label="Поиск приложений" placeholder="Поиск приложений" value={query} type="search"
+                  onChange={(event) => { setQuery(event.target.value); setLimit(60); }} />
+              </label>
+              <button type="button" className="icon-button" title="Обновить список" aria-label="Обновить список"
+                disabled={disabled} onClick={() => void state.refresh()}><RefreshCw size={17} /></button>
+            </div>
+          </div>
+          <div className="apps-filters">
+            <div className="segmented" aria-label="Источник программы">
+              {[["all", "Все"], ["desktop", "Классические"], ["store", "Microsoft Store"]].map(([value, name]) =>
+                <button key={value} type="button" aria-pressed={source === value} onClick={() => { setSource(value); setLimit(60); }}>
+                  {name}
+                </button>)}
+            </div>
+            <label className="sort-select"><span className="sr-only">Сортировка приложений</span>
+              <select value={sort} onChange={(event) => { setSort(event.target.value); setLimit(60); }}>
+                <option value="size">По размеру</option><option value="name">По названию</option>
+              </select>
+            </label>
+          </div>
+          <div className="table-scroll">
+            <table className="apps-table">
+              <thead><tr>
+                <th scope="col">Программа</th>
+                <th scope="col" className="app-source-column">Источник</th>
+                <th scope="col" className="numeric" aria-sort={sort === "size" ? "descending" : "none"}>
+                  <span>Размер {sort === "size" && <ArrowDown size={12} />}</span>
+                </th>
+                <th scope="col" className="app-action-column"><span className="sr-only">Действие</span></th>
+              </tr></thead>
+              <tbody>
+              {apps.slice(0, limit).map((app) => (
+                <tr key={app.id} className={chosen?.id === app.id ? "selected" : undefined}>
+                  <td><button className="app-row" type="button" onClick={() => onSelect(app.id)}
+                    aria-pressed={chosen?.id === app.id} title={app.name}>
+                    <AppGlyph app={app} /><span><strong>{app.name}</strong>
+                      <small>{[app.publisher, app.version].filter(Boolean).join(" · ") || "Издатель не указан"}</small></span>
+                  </button></td>
+                  <td className="app-source-column"><span className="source-tag">{app.source === "store" ? "Store" : "Win32"}</span></td>
+                  <td className="numeric"><AppSizeValue app={app} measurement={measurements[app.id]} /></td>
+                  <td className="app-action-column">{appAction(app)}</td>
+                </tr>
+              ))}
+              {apps.length === 0 && <tr><td className="empty-row" colSpan={4}>
+                {loading ? "Получаю список программ…" : key || source !== "all" ? "По этим фильтрам ничего не найдено." : "Windows не вернула список программ."}
+              </td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="table-footer"><span>{count(Math.min(apps.length, limit))} из {count(apps.length)}</span>
+            {limit < apps.length && <button className="text-button" type="button" onClick={() => setLimit((value) => value + 60)}>Показать ещё</button>}
+          </div>
+        </section>
+      </main>
+
+      <aside className="inspector apps-inspector" aria-label="Сведения о программе">
+        <section className="panel app-inspector-panel">
+          <div className="panel-heading"><h2>О программе</h2></div>
+          {chosen ? <>
+            <div className="app-inspector-object">
+              <AppGlyph app={chosen} large />
+              <div><strong>{chosen.name}</strong><span>{chosen.publisher || "Издатель не указан"}</span></div>
+            </div>
+            <div className="app-inspector-size">
+              <AppSizeValue app={chosen} measurement={measurements[chosen.id]} />
+              {chosen.locations.some((item) => !item.shared) && <button type="button" className="text-button"
+                disabled={disabled} onClick={() => void state.measure(chosen.id)}>Измерить</button>}
+            </div>
+            <div className="app-inspector-action">{appAction(chosen, true)}</div>
+          </> : <p className="app-info-text">Выбери программу в списке.</p>}
+        </section>
+
+        <section className="panel location-panel">
+          <div className="panel-heading"><h2>Связанные папки</h2>
+            {chosen && <span className="quiet">{count(chosen.locations.length)}</span>}</div>
+          <div className="locations">
+            {chosen?.locations.length ? chosen.locations.map((location, index) => {
+              const measurement = measurements[chosen.id]?.locations.find((item) => item.path === location.path);
+              return (
+                <div className="location" key={location.path}>
+                  <div className="location-title"><Folder size={16} /><strong>{roleLabel[location.role]}</strong>
+                    {measurement?.bytes != null && <small>{size(measurement.bytes)}</small>}</div>
+                  <p className="location-path" title={location.path}>{location.path}</p>
+                  <p className="location-evidence">{location.shared ? "Общая папка нескольких программ" : evidenceLabel[location.evidence]}</p>
+                  <div className="location-actions">
+                    <button className="text-button" type="button" onClick={() => onInspect(chosen, index)}>Файлы <ArrowUpRight size={13} /></button>
+                    <button className="icon-button" type="button" aria-label={`${revealLabel}: ${location.path}`}
+                      title={revealLabel} onClick={() => onReveal(chosen, index)}><FolderOpen size={16} /></button>
+                  </div>
+                </div>
+              );
+            }) : <p className="app-info-text">Windows не указала отдельную папку программы.</p>}
+          </div>
+        </section>
+        <div className="apps-size-note"><Info size={15} /><p>Замер показывает объём известных папок. Сколько места освободится, зависит от деинсталлятора.</p></div>
+      </aside>
+      {confirm && <UninstallDialog app={confirm} onDismiss={() => setConfirm(null)} onConfirm={() => {
+        setConfirm(null);
+        void state.uninstall(confirm);
+      }} />}
+    </>
+  );
+}

@@ -170,3 +170,7 @@ export function demoFolder(folderId: number, search: string, category: string | 
   }).sort((a, b) => b.bytes - a.bytes);
   return { folder, breadcrumbs, matching: items.length, items: items.slice(0, limit) };
 }
+
+export function demoFolderAt(path: string) {
+  return sampleEntries.find((item) => item.directory && item.path.toLowerCase() === path.toLowerCase())?.id;
+}

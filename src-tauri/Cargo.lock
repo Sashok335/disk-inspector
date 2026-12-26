@@ -546,15 +546,17 @@ dependencies = [
 
 [[package]]
 name = "disk-inspector"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fs2",
  "rusqlite",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]

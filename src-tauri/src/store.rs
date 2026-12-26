@@ -50,6 +50,7 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS entry_children ON entries(scan_id, parent_id, bytes DESC);
         CREATE INDEX IF NOT EXISTS entry_categories ON entries(scan_id, category, bytes DESC);
+        CREATE INDEX IF NOT EXISTS entry_paths ON entries(scan_id, path COLLATE NOCASE);
         CREATE TABLE IF NOT EXISTS totals (
             scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
             category TEXT NOT NULL,
@@ -119,6 +120,14 @@ pub fn entry_path(path: &Path, scan_id: i64, entry_id: i64) -> rusqlite::Result<
         params![scan_id, entry_id],
         |row| row.get(0),
     )
+}
+
+pub fn find_folder(database: &Path, scan_id: i64, location: &str) -> rusqlite::Result<Option<i64>> {
+    connect(database)?.query_row(
+        "SELECT id FROM entries WHERE scan_id = ?1 AND path = ?2 COLLATE NOCASE AND directory = 1",
+        params![scan_id, location],
+        |row| row.get(0),
+    ).optional()
 }
 
 pub fn folder_view(

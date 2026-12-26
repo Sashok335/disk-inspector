@@ -1,18 +1,23 @@
 import { createRoot } from "react-dom/client";
 import {
-  ArrowDown, ArrowLeft, ArrowUpRight, ChevronRight, Clock3, Database, File, Files,
-  Folder, FolderOpen, HardDrive, History, Info, LayoutGrid, ListFilter, ScanLine, Search,
+  ArrowDown, ArrowLeft, ArrowUpRight, Box, ChevronRight, Clock3, Database, File, Files,
+  Folder, FolderOpen, Gauge, HardDrive, History, Info, LayoutGrid, ListFilter, ScanLine, Search,
   ShieldCheck, X,
 } from "lucide-react";
 import {
-  useEffect, useState, type CSSProperties, type ReactNode,
+  useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode,
 } from "react";
 import {
-  api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoScan,
+  api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoFolderAt, demoScan,
   desktop, scanDate, size, type CategoryTotal, type Drive, type Entry, type FolderView,
   type Progress, type Scan,
 } from "./data";
 import { Treemap } from "./Treemap";
+import { Applications } from "./Applications";
+import {
+  appApi, evidenceLabel, findOwner, ownerIndex, roleLabel, type InstalledApp,
+} from "./applications-data";
+import { useApplications, type Notice } from "./useApplications";
 import "./styles.css";
 
 const initialLimit = 120;
@@ -50,10 +55,18 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [tab, setTab] = useState<"disk" | "apps">("disk");
+  const [appId, setAppId] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const scanInFlight = useRef(false);
+  const application = useApplications(setNotice);
+  const ownership = useMemo(() => ownerIndex(application.catalog.apps), [application.catalog.apps]);
   const demo = scan.id === 0;
+  const showingDemo = tab === "disk" ? demo : !desktop;
   const selected = view.items.find((item) => item.id === selectedId) ?? view.items[0] ?? view.folder;
   const selectedRule = classification(selected.rule);
+  const owner = !demo || !desktop ? findOwner(ownership, selected.path) : undefined;
   const filtering = searchKey.trim().length > 0 || category !== null;
 
   function showScan(next: Scan) {
@@ -129,7 +142,8 @@ function App() {
       setNotice({ text: "Сканирование доступно в приложении Disk Inspector. Здесь открыта демонстрация." });
       return;
     }
-    if (busy) return;
+    if (scanInFlight.current) return;
+    scanInFlight.current = true;
     setBusy(true);
     setProgress(null);
     setNotice(null);
@@ -146,6 +160,7 @@ function App() {
     } catch (error) {
       setNotice({ text: message(error), error: true });
     } finally {
+      scanInFlight.current = false;
       setBusy(false);
       setCancelling(false);
     }
@@ -156,11 +171,15 @@ function App() {
       setNotice({ text: "Выбор папки доступен в приложении Disk Inspector." });
       return;
     }
+    if (picking || busy) return;
+    setPicking(true);
     try {
       const path = await api.pickFolder();
       if (typeof path === "string") await startScan(path);
     } catch (error) {
       setNotice({ text: message(error), error: true });
+    } finally {
+      setPicking(false);
     }
   }
 
@@ -186,12 +205,63 @@ function App() {
     }
   }
 
+  function navigate(next: "disk" | "apps") {
+    if (next === tab) return;
+    setTab(next);
+    setNotice(null);
+  }
+
+  async function settings() {
+    if (!desktop) {
+      setNotice({ text: "В Windows эта кнопка откроет страницу установленных приложений." });
+      return;
+    }
+    try { await appApi.settings(); }
+    catch (error) { setNotice({ text: message(error), error: true }); }
+  }
+
+  async function inspectApp(app: InstalledApp, index: number) {
+    const location = app.locations[index];
+    if (!location) return;
+    if (!desktop) {
+      const target = demoFolderAt(location.path);
+      if (target === undefined) {
+        setNotice({ text: "Эта папка находится за пределами демонстрационного отчёта." });
+        return;
+      }
+      navigate("disk");
+      enter(target);
+      return;
+    }
+    try {
+      const target = demo ? null : await appApi.folder(app.id, index, scan.id);
+      navigate("disk");
+      if (target == null) await startScan(location.path);
+      else enter(target);
+    } catch (error) { setNotice({ text: message(error), error: true }); }
+  }
+
+  async function revealApp(app: InstalledApp, index: number) {
+    if (!desktop) {
+      setNotice({ text: "Демонстрационная папка. В Windows здесь откроется Проводник." });
+      return;
+    }
+    try { await appApi.reveal(app.id, index); }
+    catch (error) { setNotice({ text: message(error), error: true }); }
+  }
+
   const listedDrives = drives.length ? drives : (demo ? [demoDrive] : []);
   const capacity = demo ? demoDrive : drives.find((drive) => drive.path === scan.root);
   const isWindows = navigator.userAgent.includes("Windows") || demo;
   const elapsed = scan.durationMs < 1000
     ? `${count(scan.durationMs)} мс`
     : `${count(Math.round(scan.durationMs / 1000))} с`;
+  const noticePanel = notice && (
+    <div className={notice.error ? "notice error" : "notice"} role={notice.error ? "alert" : "status"}>
+      <Info size={17} /><span>{notice.text}</span>
+      <IconButton label="Закрыть сообщение" onClick={() => setNotice(null)}><X size={15} /></IconButton>
+    </div>
+  );
 
   return (
     <div className="app">
@@ -201,10 +271,23 @@ function App() {
           <span>Анализатор диска</span>
         </div>
         <div className="title-actions">
-          <span className={demo ? "state-pill demo" : "state-pill"}>
-            <i aria-hidden="true" />{demo ? "Демо-данные" : "Локальный отчёт"}
+          <span className={showingDemo ? "state-pill demo" : "state-pill"}>
+            <i aria-hidden="true" />{showingDemo ? "Демо-данные" : "Локальные данные"}
           </span>
-          <button type="button" className="button secondary" onClick={() => void chooseFolder()} disabled={busy}>
+          {tab === "apps" ? (
+            application.measuring ? (
+              <button type="button" className="button primary" onClick={() => void application.stopMeasurement()} disabled={application.stopping}>
+                <X size={16} /> {application.stopping ? "Останавливаю…" : "Остановить замер"}
+              </button>
+            ) : (
+              <button type="button" className="button primary" onClick={() => void application.measure(null)}
+                disabled={application.loading || application.uninstalling !== null
+                  || !application.catalog.apps.some((app) => app.locations.some((location) => !location.shared))}>
+                <Gauge size={17} /> Измерить размеры
+              </button>
+            )
+          ) : <>
+          <button type="button" className="button secondary" onClick={() => void chooseFolder()} disabled={busy || picking}>
             <FolderOpen size={16} /> Выбрать папку
           </button>
           {busy ? (
@@ -212,16 +295,26 @@ function App() {
               <X size={16} /> {cancelling ? "Останавливаю…" : "Остановить"}
             </button>
           ) : (
-            <button type="button" className="button primary" onClick={() => void (drivePath ? startScan(drivePath) : chooseFolder())}>
+            <button type="button" className="button primary" disabled={picking}
+              onClick={() => void (drivePath ? startScan(drivePath) : chooseFolder())}>
               <ScanLine size={17} /> Сканировать
             </button>
-          )}
+          )}</>}
         </div>
       </header>
 
       <div className="workspace">
-        <aside className="sidebar" aria-label="Диски и история">
+        <aside className="sidebar" aria-label="Навигация">
           <div className="side-content">
+            <nav className="sections" aria-label="Разделы">
+              <button type="button" aria-current={tab === "disk" ? "page" : undefined} onClick={() => navigate("disk")}>
+                <HardDrive size={17} /> Хранилище
+              </button>
+              <button type="button" aria-current={tab === "apps" ? "page" : undefined} onClick={() => navigate("apps")}>
+                <Box size={17} /> Приложения
+              </button>
+            </nav>
+            {tab === "disk" && <>
             <h2 className="side-heading">Диски</h2>
             <div className="drive-list">
               {listedDrives.map((drive) => {
@@ -250,22 +343,24 @@ function App() {
                 </button>
               ))}
             </div>
+            </>}
           </div>
           <div className="privacy"><ShieldCheck size={17} /><span>Файлы остаются на устройстве</span></div>
         </aside>
 
+        {tab === "apps" ? (
+          <Applications state={application} selectedId={appId} onSelect={setAppId} notice={noticePanel}
+            onInspect={(app, index) => void inspectApp(app, index)}
+            onReveal={(app, index) => void revealApp(app, index)} onSettings={() => void settings()}
+            revealLabel={isWindows ? "Показать в Проводнике" : "Открыть папку"} />
+        ) : <>
         <main className="main" aria-busy={busy}>
           <div className="page-heading">
             <div><h1>Обзор хранилища</h1><p title={scan.root}><HardDrive size={15} />{scan.root}</p></div>
             {!demo && <span className="scan-date"><Clock3 size={14} />{scanDate(scan.createdAt)}</span>}
           </div>
 
-          {notice && (
-            <div className={notice.error ? "notice error" : "notice"} role={notice.error ? "alert" : "status"}>
-              <Info size={17} /><span>{notice.text}</span>
-              <IconButton label="Закрыть сообщение" onClick={() => setNotice(null)}><X size={15} /></IconButton>
-            </div>
-          )}
+          {noticePanel}
           {busy && (
             <div className="scan-progress" role="status" aria-live="polite">
               <span className="scan-spinner" aria-hidden="true" />
@@ -336,6 +431,7 @@ function App() {
                 <tbody>
                   {view.items.map((entry) => {
                     const info = classification(entry.rule);
+                    const appOwner = !demo || !desktop ? findOwner(ownership, entry.path) : undefined;
                     const Icon = entry.directory ? Folder : File;
                     return (
                       <tr key={entry.id} className={entry.id === selected.id ? "selected" : undefined}
@@ -343,7 +439,9 @@ function App() {
                         <td><button className="item-name" type="button" title={entry.path}
                           onClick={() => setSelectedId(entry.id)} aria-pressed={entry.id === selected.id}>
                           <Icon size={16} aria-hidden="true" /><span>{entry.name}</span></button></td>
-                        <td><span className="table-category"><i style={{ backgroundColor: info.color }} />{info.label}</span></td>
+                        <td><span className="table-category" title={appOwner ? `${info.label} · ${appOwner.app.name}` : info.label}>
+                          <i style={{ backgroundColor: info.color }} /><span>{info.label}</span>
+                          {appOwner && <small>{appOwner.app.name}</small>}</span></td>
                         <td className="numeric">{size(entry.bytes)}</td>
                         <td className="open-column">{entry.directory && (
                           <IconButton label={`Открыть папку ${entry.name}`} onClick={() => enter(entry.id)}>
@@ -403,6 +501,12 @@ function App() {
               <div><strong title={selected.name}>{selected.name}</strong><span>{selectedRule.label}</span></div>
             </div>
             <div className="detail-path" title={selected.path}>{selected.path}</div>
+            {owner && <div className="file-owner">
+              <Box size={17} />
+              <div><button className="text-button" type="button" onClick={() => { setAppId(owner.app.id); navigate("apps"); }}>
+                {owner.app.name}<ArrowUpRight size={13} /></button>
+                <small title={evidenceLabel[owner.location.evidence]}>{roleLabel[owner.location.role]}</small></div>
+            </div>}
             <dl className="detail-sizes">
               <div><dt>На диске</dt><dd>{size(selected.bytes)}</dd></div>
               <div><dt>Логический размер</dt><dd>{size(selected.logicalBytes)}</dd></div>
@@ -416,6 +520,7 @@ function App() {
             </button>
           </section>
         </aside>
+        </>}
       </div>
     </div>
   );

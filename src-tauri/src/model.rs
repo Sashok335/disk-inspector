@@ -65,3 +65,17 @@ pub struct FolderView {
     pub items: Vec<Entry>,
     pub matching: usize,
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryChange {
+    pub before: Option<Entry>,
+    pub after: Option<Entry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    pub changes: Vec<EntryChange>,
+    pub has_more: bool,
+}

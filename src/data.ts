@@ -32,6 +32,11 @@ export type Entry = {
 };
 export type CategoryTotal = { category: string; bytes: number };
 export type FolderView = { folder: Entry; breadcrumbs: Entry[]; items: Entry[]; matching: number };
+export type EntryChange = { before: Entry | null; after: Entry | null };
+export type Comparison = { changes: EntryChange[]; hasMore: boolean };
+export type QueuedFile = { token: string; scanId: number; entry: Entry };
+export type Staged = { files: QueuedFile[]; alreadyQueued: number; skipped: number; firstError: string | null };
+export type BatchItem = { token: string; recycled: boolean; locked: boolean; error: string | null };
 
 export const desktop = isTauri();
 export const api = {
@@ -40,6 +45,12 @@ export const api = {
   categories: (scanId: number) => invoke<CategoryTotal[]>("scan_categories", { scanId }),
   folder: (scanId: number, folderId: number, search: string, category: string | null, limit: number) =>
     invoke<FolderView>("folder_view", { scanId, folderId, search, category, limit }),
+  compare: (beforeId: number, afterId: number, folderPath: string | null, limit: number) =>
+    invoke<Comparison>("compare_scans", { beforeId, afterId, folderPath, limit }),
+  stage: (scanId: number, entryId: number) => invoke<Staged>("stage_cleanup", { scanId, entryId }),
+  unstage: (tokens: string[]) => invoke<void>("unstage_cleanup", { tokens }),
+  recycleQueue: (tokens: string[], update: (completed: number) => void) =>
+    invoke<BatchItem[]>("recycle_cleanup", { tokens, progress: new Channel(update) }),
   scan: (path: string, update: (progress: Progress) => void) => {
     const progress = new Channel<Progress>(update);
     return invoke<Scan | null>("scan_folder", { path, progress });
@@ -124,13 +135,15 @@ const programs = sample(5, root, "Program Files", 42.6, "program-files");
 const dev = sample(6, root, "Development", 21.3, "dependencies");
 const archive = sample(7, root, "Архивы", 13.7, "archive");
 const cache = sample(8, root, "Временные файлы", 6.1, "cache");
+const videos = sample(30, users, "Видео", 34.8, "video");
 const sampleEntries = [
   root, games, users, windows, programs, dev, archive, cache,
   sample(20, games, "Установленные игры", 109.9, "steam"),
   sample(21, games, "shadercache", 2.5, "cache"),
-  sample(30, users, "Видео", 34.8, "video"),
+  videos,
   sample(31, users, "Документы", 24.7, "documents"),
   sample(32, users, "AppData", 14.7, "app-data"),
+  sample(33, videos, "demo-export.mp4", 2.4, "video", false),
   sample(40, windows, "Системные компоненты", 38.2, "windows"),
   sample(41, windows, "Обновления", 13.6, "windows"),
   sample(50, programs, "Инструменты разработки", 24.1, "program-files"),
@@ -173,4 +186,44 @@ export function demoFolder(folderId: number, search: string, category: string | 
 
 export function demoFolderAt(path: string) {
   return sampleEntries.find((item) => item.directory && item.path.toLowerCase() === path.toLowerCase())?.id;
+}
+
+const demoChangeSizes: Record<number, number> = { 1: 9.5, 2: 8.6, 3: 2.4, 7: -1.5, 20: 8.6, 30: 2.4, 33: 2.4, 70: -1.5 };
+const exampleTime = Date.now();
+export const demoHistory: Scan[] = [
+  { ...demoScan, createdAt: exampleTime },
+  { ...demoScan, id: -1, createdAt: exampleTime - 1000 * 60 * 60 * 24 * 5,
+    bytes: demoScan.bytes - 9.5 * gib, logicalBytes: demoScan.logicalBytes - 9.5 * gib },
+];
+
+function demoEarlier(entry: Entry): Entry | null {
+  const difference = demoChangeSizes[entry.id] ?? 0;
+  if (entry.id === 33) return null;
+  return { ...entry, bytes: entry.bytes - difference * gib, logicalBytes: entry.logicalBytes - difference * gib };
+}
+
+export function demoReportFolder(scanId: number, folderId: number, search: string, category: string | null, limit: number): FolderView {
+  const view = demoFolder(folderId, search, category, limit);
+  if (scanId !== -1) return view;
+  const items = view.items.flatMap((entry) => demoEarlier(entry) ?? []);
+  return { ...view, folder: demoEarlier(view.folder) ?? view.folder, items,
+    matching: view.matching - (items.length < view.items.length ? 1 : 0) };
+}
+
+export function demoCompare(folderPath: string | null, limit: number): Comparison {
+  const parent = folderPath ? demoFolderAt(folderPath) : root.id;
+  const changes = sampleEntries.filter((entry) => entry.parentId === parent && demoChangeSizes[entry.id])
+    .map((after) => ({ before: demoEarlier(after), after }))
+    .sort((a, b) => Math.abs(b.after.bytes - (b.before?.bytes ?? 0)) - Math.abs(a.after.bytes - (a.before?.bytes ?? 0)));
+  return { changes: changes.slice(0, limit), hasMore: changes.length > limit };
+}
+
+export function demoStage(entry: Entry, scanId: number, queue: QueuedFile[]): Staged {
+  const prefix = `${entry.path.replace(/\\$/, "")}\\`;
+  const candidates = entry.directory ? sampleEntries.filter((item) => !item.directory && item.path.startsWith(prefix)) : [entry];
+  const visible = scanId === -1 ? candidates.flatMap((item) => demoEarlier(item) ?? []) : candidates;
+  const files = visible.filter((item) => !queue.some((file) => file.entry.path === item.path))
+    .map((item) => ({ token: `demo-${item.id}`, scanId, entry: item }));
+  return { files, alreadyQueued: visible.length - files.length, skipped: 0,
+    firstError: visible.length === 0 ? "В этой папке нет файлов для добавления." : null };
 }

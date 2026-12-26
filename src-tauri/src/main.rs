@@ -8,7 +8,7 @@ mod platform;
 mod scan;
 mod store;
 
-use model::{CategoryTotal, Drive, FolderView, Progress, Scan};
+use model::{CategoryTotal, Comparison, Drive, FolderView, Progress, Scan};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -119,6 +119,18 @@ async fn folder_view(
 }
 
 #[tauri::command]
+async fn compare_scans(
+    engine: State<'_, Engine>,
+    before_id: i64,
+    after_id: i64,
+    folder_path: Option<String>,
+    limit: u32,
+) -> Result<Comparison, String> {
+    let database = engine.database.clone();
+    background(move || store::compare(&database, before_id, after_id, folder_path.as_deref(), limit)).await
+}
+
+#[tauri::command]
 async fn reveal_entry(
     engine: State<'_, Engine>,
     scan_id: i64,
@@ -157,6 +169,66 @@ async fn recycle_report_file(
 ) -> Result<cleanup::Outcome, String> {
     let cleanup = Arc::clone(&engine.cleanup);
     background(move || cleanup.recycle(&token, locker.as_deref())).await
+}
+
+#[tauri::command]
+async fn stage_cleanup(
+    engine: State<'_, Engine>,
+    scan_id: i64,
+    entry_id: i64,
+) -> Result<cleanup::Staged, String> {
+    #[cfg(windows)]
+    {
+        let database = engine.database.clone();
+        let cleanup = Arc::clone(&engine.cleanup);
+        background(move || cleanup.stage(scan_id, store::cleanup_files(&database, scan_id, entry_id)?)).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (engine, scan_id, entry_id);
+        Err("Очистка доступна в версии для Windows.".into())
+    }
+}
+
+#[tauri::command]
+async fn unstage_cleanup(engine: State<'_, Engine>, tokens: Vec<String>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let cleanup = Arc::clone(&engine.cleanup);
+        background(move || cleanup.remove(&tokens)).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (engine, tokens);
+        Err("Очистка доступна в версии для Windows.".into())
+    }
+}
+
+#[tauri::command]
+async fn recycle_cleanup(
+    engine: State<'_, Engine>,
+    tokens: Vec<String>,
+    progress: Channel<usize>,
+) -> Result<Vec<cleanup::BatchItem>, String> {
+    #[cfg(windows)]
+    {
+        if tokens.is_empty() || tokens.len() > store::CLEANUP_LIMIT {
+            return Err("Проверь список файлов перед очисткой.".into());
+        }
+        let cleanup = Arc::clone(&engine.cleanup);
+        background(move || {
+            let completed = std::cell::Cell::new(0);
+            cleanup.recycle_queue(tokens, |_| {
+                completed.set(completed.get() + 1);
+                let _ = progress.send(completed.get());
+            })
+        }).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (engine, tokens, progress);
+        Err("Очистка доступна в версии для Windows.".into())
+    }
 }
 
 #[tauri::command]
@@ -312,9 +384,13 @@ fn main() {
             cancel_scan,
             scan_categories,
             folder_view,
+            compare_scans,
             reveal_entry,
             prepare_file_cleanup,
             recycle_report_file,
+            stage_cleanup,
+            unstage_cleanup,
+            recycle_cleanup,
             installed_apps,
             measure_apps,
             cancel_measurement,

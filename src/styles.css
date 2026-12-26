@@ -29,6 +29,7 @@
   --danger: #f0a798;
   --danger-surface: #352624;
   --danger-hover: #ffc0b3;
+  --decrease: #9db9a3;
   --on-danger: #291916;
   --primary-hover: #dcd4c8;
   --tile-base: #282725;
@@ -54,6 +55,7 @@
   --danger: #f3a5a9;
   --danger-surface: #38252d;
   --danger-hover: #ffc0c3;
+  --decrease: #98bcad;
   --on-danger: #2c191e;
   --primary-hover: #cdd9e7;
   --tile-base: #222b37;
@@ -79,6 +81,7 @@
   --danger: #a3362d;
   --danger-surface: #f9e9e6;
   --danger-hover: #892b23;
+  --decrease: #3a6048;
   --on-danger: #fffbfa;
   --primary-hover: #473b30;
   --tile-base: #f6f1e8;
@@ -456,6 +459,40 @@ tr.selected .app-size-meter span { background: var(--accent); }
   background: var(--sidebar); color: var(--text); border: 1px solid var(--line-strong); border-radius: 4px;
 }
 
+.nav-count { margin-left: auto; color: var(--muted); font: 11px/1 var(--mono); }
+.tools-main { grid-column: 2 / -1; width: min(100%, 1300px); }
+.tool-empty { padding: 16px; color: var(--secondary); }
+.tool-empty p + p { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.tool-empty .button { margin-top: 16px; }
+.report-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; padding: 12px; }
+.report-pair label { display: grid; min-width: 0; gap: 4px; color: var(--secondary); font-size: 12px; }
+.report-pair select { min-width: 0; min-height: 36px; width: 100%; padding: 0 8px; color: var(--text); background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); }
+.comparison-metrics { margin-bottom: 16px; }
+.comparison-path { min-height: 36px; padding: 0 12px; border-top: 1px solid var(--line); }
+.comparison-path [aria-current="page"] { color: var(--text); }
+.comparison-table th:first-child, .comparison-table td:first-child { width: auto; }
+.comparison-table th:nth-child(2), .comparison-table th:nth-child(3), .comparison-table th:nth-child(4) { width: 16%; }
+.comparison-table td.numeric { white-space: normal; }
+.comparison-name { min-height: 44px; }
+.comparison-name strong, .comparison-name small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comparison-name strong { font-weight: 500; }
+.comparison-name small { color: var(--muted); font-size: 12px; }
+.comparison-metrics .increase, .comparison-table .increase { color: var(--accent); }
+.comparison-metrics .decrease, .comparison-table .decrease { color: var(--decrease); }
+.queue-summary, .queue-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.queue-summary { justify-content: space-between; padding: 12px 16px; margin-bottom: 16px; }
+.queue-summary strong, .queue-summary small { display: block; }
+.queue-summary strong { font-size: 24px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.queue-summary small { color: var(--muted); font-size: 12px; }
+.queue-list ul { margin: 0; padding: 0; list-style: none; }
+.queue-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 16px; border-top: 1px solid var(--line); }
+.queue-file { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.queue-file strong { display: block; font-weight: 500; }
+.queue-file code, .queue-file small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+.queue-file code { font-family: var(--mono); user-select: text; }
+.queue-bytes { color: var(--text); white-space: nowrap; font: 12px/1.3 var(--mono); }
+.error-text, .queue-file .error-text { color: var(--danger); }
+
 @media (min-width: 1560px) {
   .workspace { grid-template-columns: 240px minmax(0, 1fr) 320px; }
   .main { padding-inline: 32px; }
@@ -512,6 +549,13 @@ tr.selected .app-size-meter span { background: var(--accent); }
   .apps-table .button { padding-inline: 4px; gap: 4px; font-size: 12px; }
   .apps-table .button svg { width: 12px; }
   .apps-table .app-glyph { display: none; }
+  .nav-count { margin-left: 0; }
+  .comparison-table th:nth-child(2), .comparison-table th:nth-child(3), .comparison-table th:nth-child(4) { width: 18%; }
+  .comparison-table .open-column { width: 32px; }
+  .comparison-table .open-column .icon-button { width: 28px; }
+  .queue-summary { align-items: flex-start; }
+  .queue-row { padding-inline: 8px; }
+  .queue-row .icon-button { width: 28px; }
 }
 @media (max-width: 400px) {
   .sections button { flex-direction: column; gap: 2px; }

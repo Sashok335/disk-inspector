@@ -64,6 +64,7 @@ struct FileIdentity {
 
 pub(super) struct Pending {
     pub token: String,
+    source: PathBuf,
     path: PathBuf,
     identity: FileIdentity,
     offered: Vec<String>,
@@ -149,6 +150,7 @@ impl Pending {
     pub fn prepare(path: &Path) -> Result<(Self, Prepared), String> {
         // Test the scanned path before resolving its ancestors, so a replacement link is rejected.
         let original = identity(path)?;
+        let source = path.to_owned();
         let path = fs::canonicalize(path).map_err(|error| error.to_string())?;
         if original != identity(&path)? {
             return Err("Файл изменился. Открой карточку снова.".into());
@@ -165,6 +167,7 @@ impl Pending {
         Ok((
             Self {
                 token,
+                source,
                 path,
                 identity: original,
                 offered: Vec::new(),
@@ -173,8 +176,16 @@ impl Pending {
         ))
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn len(&self) -> u64 {
+        self.identity.size
+    }
+
     fn verify(&self) -> Result<(), String> {
-        if self.identity != identity(&self.path)? {
+        if self.identity != identity(&self.path)? || self.identity != identity(&self.source)? {
             return Err("Файл изменился после подтверждения. Открой карточку снова.".into());
         }
         Ok(())

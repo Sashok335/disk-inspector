@@ -277,6 +277,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn scan_groups_files_and_rolls_back_cancelled_runs() {
@@ -313,6 +314,55 @@ mod tests {
             scan.bytes
         );
         drop(children);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn compares_two_reports_and_selects_only_files_from_the_requested_subtree() {
+        let base = std::env::temp_dir().join(format!("disk-inspector-compare-{}", std::process::id()));
+        let first = base.join("fixture/first");
+        let second = base.join("fixture/second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let database = base.join("index.sqlite3");
+        store::initialize(&database).unwrap();
+        fs::write(first.join("grow.bin"), vec![3; 4096]).unwrap();
+        fs::write(first.join("gone.bin"), vec![4; 8192]).unwrap();
+        fs::write(second.join("stable.bin"), vec![5; 4096]).unwrap();
+        let scan = |root: &Path| {
+            run(&database, root, &AtomicBool::new(false), |_| {})
+                .unwrap()
+                .unwrap()
+        };
+        let fixture = base.join("fixture");
+        let before = scan(&fixture);
+        fs::write(first.join("grow.bin"), vec![3; 65536]).unwrap();
+        fs::remove_file(first.join("gone.bin")).unwrap();
+        fs::write(first.join("new.bin"), vec![6; 16384]).unwrap();
+        let after = scan(&fixture);
+
+        let root = store::compare(&database, before.id, after.id, None, 10).unwrap();
+        assert_eq!(root.changes.len(), 1);
+        let folder = root.changes[0].after.as_ref().unwrap();
+        assert_eq!(folder.name, "first");
+        let changes = store::compare(&database, before.id, after.id, Some(&folder.path), 2).unwrap();
+        assert!(changes.has_more);
+        assert_eq!(changes.changes[0].before.as_ref().unwrap().name, "grow.bin");
+        assert_eq!(changes.changes[0].after.as_ref().unwrap().logical_bytes, 65536);
+        let changes = store::compare(&database, before.id, after.id, Some(&folder.path), 10).unwrap();
+        assert!(changes.changes.iter().any(|change| {
+            change.after.is_none() && change.before.as_ref().unwrap().name == "gone.bin"
+        }));
+        assert!(changes.changes.iter().any(|change| {
+            change.before.is_none() && change.after.as_ref().unwrap().name == "new.bin"
+        }));
+        let queued = store::cleanup_files(&database, after.id, folder.id).unwrap();
+        let names = queued.iter().map(|file| file.name.as_str()).collect::<BTreeSet<_>>();
+        assert_eq!(names, BTreeSet::from(["grow.bin", "new.bin"]));
+        assert!(store::cleanup_files(&database, before.id, folder.id).is_err());
+        assert!(store::cleanup_files(&database, after.id, after.root_id).is_err());
+        let other = scan(&second);
+        assert!(store::compare(&database, after.id, other.id, None, 10).is_err());
         fs::remove_dir_all(base).unwrap();
     }
 }

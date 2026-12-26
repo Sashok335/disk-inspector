@@ -1,4 +1,4 @@
-use crate::model::{CategoryTotal, Entry, FolderView, Scan};
+use crate::model::{CategoryTotal, Comparison, Entry, EntryChange, FolderView, Scan};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::{path::Path, time::Duration};
 
@@ -7,6 +7,7 @@ const SCAN_COLUMNS: &str = "id, root_id, root, created_at, files, folders, bytes
     logical_bytes, skipped, estimated_files, duration_ms";
 const ENTRY_COLUMNS: &str = "id, parent_id, name, path, directory, bytes,
     logical_bytes, rule, estimated, shared";
+pub const CLEANUP_LIMIT: usize = 1000;
 
 pub fn connect(path: &Path) -> rusqlite::Result<Connection> {
     let connection = Connection::open(path)?;
@@ -77,17 +78,21 @@ fn scan(row: &Row<'_>) -> rusqlite::Result<Scan> {
 }
 
 fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
+    entry_at(row, 0)
+}
+
+fn entry_at(row: &Row<'_>, offset: usize) -> rusqlite::Result<Entry> {
     Ok(Entry {
-        id: row.get(0)?,
-        parent_id: row.get(1)?,
-        name: row.get(2)?,
-        path: row.get(3)?,
-        directory: row.get(4)?,
-        bytes: row.get(5)?,
-        logical_bytes: row.get(6)?,
-        rule: row.get(7)?,
-        estimated: row.get(8)?,
-        shared: row.get(9)?,
+        id: row.get(offset)?,
+        parent_id: row.get(offset + 1)?,
+        name: row.get(offset + 2)?,
+        path: row.get(offset + 3)?,
+        directory: row.get(offset + 4)?,
+        bytes: row.get(offset + 5)?,
+        logical_bytes: row.get(offset + 6)?,
+        rule: row.get(offset + 7)?,
+        estimated: row.get(offset + 8)?,
+        shared: row.get(offset + 9)?,
     })
 }
 
@@ -186,4 +191,92 @@ pub fn folder_view(
         items,
         matching,
     })
+}
+
+pub fn compare(
+    database: &Path,
+    before_id: i64,
+    after_id: i64,
+    folder_path: Option<&str>,
+    limit: u32,
+) -> Result<Comparison, String> {
+    let mut connection = connect(database).map_err(|error| error.to_string())?;
+    let snapshot = connection.transaction().map_err(|error| error.to_string())?;
+    let load_scan = |id| {
+        snapshot.query_row(
+            &format!("SELECT {SCAN_COLUMNS} FROM scans WHERE id = ?1"),
+            [id],
+            scan,
+        ).map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => "Этот отчёт уже отсутствует в истории.".into(),
+            _ => error.to_string(),
+        })
+    };
+    let before = load_scan(before_id)?;
+    let after = load_scan(after_id)?;
+    if before.id >= after.id || before.root != after.root {
+        return Err("Выбери два сканирования одной и той же папки или диска.".into());
+    }
+
+    let folder_id = |report: &Scan| -> rusqlite::Result<Option<i64>> {
+        let Some(path) = folder_path else { return Ok(Some(report.root_id)); };
+        snapshot.query_row(
+            "SELECT id FROM entries WHERE scan_id = ?1 AND path = ?2 COLLATE NOCASE
+                AND path = ?2 COLLATE BINARY AND directory = 1",
+            params![report.id, path], |row| row.get(0),
+        ).optional()
+    };
+    let limit = limit.clamp(1, 600) as usize;
+    let changes = (|| -> rusqlite::Result<Vec<EntryChange>> {
+        let mut query = snapshot.prepare(&format!(
+            "WITH old AS MATERIALIZED (SELECT {ENTRY_COLUMNS} FROM entries WHERE scan_id = ?1 AND parent_id = ?2),
+                  new AS MATERIALIZED (SELECT {ENTRY_COLUMNS} FROM entries WHERE scan_id = ?3 AND parent_id = ?4)
+             SELECT old.*, new.*, abs(coalesce(new.bytes, 0) - old.bytes) AS delta, old.name AS sort_name
+             FROM old LEFT JOIN new ON old.name = new.name AND old.directory = new.directory
+             WHERE new.id IS NULL OR old.bytes != new.bytes
+             UNION ALL
+             SELECT old.*, new.*, new.bytes, new.name
+             FROM new LEFT JOIN old ON old.name = new.name AND old.directory = new.directory
+             WHERE old.id IS NULL
+             ORDER BY delta DESC, sort_name
+             LIMIT ?5"
+        ))?;
+        let rows = query.query_map(
+            params![before.id, folder_id(&before)?, after.id, folder_id(&after)?, limit + 1],
+            |row| {
+                Ok(EntryChange {
+                    before: row.get::<_, Option<i64>>(0)?.map(|_| entry_at(row, 0)).transpose()?,
+                    after: row.get::<_, Option<i64>>(10)?.map(|_| entry_at(row, 10)).transpose()?,
+                })
+            },
+        )?;
+        rows.collect()
+    })().map_err(|error| error.to_string())?;
+    let has_more = changes.len() > limit;
+    Ok(Comparison { changes: changes.into_iter().take(limit).collect(), has_more })
+}
+
+pub fn cleanup_files(database: &Path, scan_id: i64, entry_id: i64) -> Result<Vec<Entry>, String> {
+    let connection = connect(database).map_err(|error| error.to_string())?;
+    let mut query = connection.prepare(&format!(
+        "WITH RECURSIVE tree(id, directory) AS (
+            SELECT id, directory FROM entries WHERE scan_id = ?1 AND id = ?2 AND parent_id IS NOT NULL
+                AND rule NOT IN ('windows', 'system-file', 'recycle', 'cloud')
+            UNION ALL
+            SELECT e.id, e.directory FROM tree JOIN entries e ON e.parent_id = tree.id
+                WHERE e.scan_id = ?1 AND tree.directory = 1
+                AND e.rule NOT IN ('windows', 'system-file', 'recycle', 'cloud')
+        )
+        SELECT {ENTRY_COLUMNS} FROM entries WHERE id IN (SELECT id FROM tree WHERE directory = 0 LIMIT ?3)"
+    )).map_err(|error| error.to_string())?;
+    let rows = query.query_map(params![scan_id, entry_id, CLEANUP_LIMIT + 1], entry)
+        .map_err(|error| error.to_string())?;
+    let files: Vec<_> = rows.collect::<rusqlite::Result<_>>().map_err(|error| error.to_string())?;
+    if files.len() > CLEANUP_LIMIT {
+        return Err(format!("В папке больше {CLEANUP_LIMIT} подходящих файлов. Выбери вложенную папку или отдельные файлы."));
+    }
+    if files.is_empty() {
+        return Err("В этом объекте нет доступных для очистки файлов из отчёта.".into());
+    }
+    Ok(files)
 }

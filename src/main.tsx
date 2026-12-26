@@ -1,14 +1,14 @@
 import { createRoot } from "react-dom/client";
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, Box, ChevronRight, Clock3, File,
-  Folder, FolderOpen, Gauge, HardDrive, Info, LayoutGrid, ScanLine, Search,
+  Folder, FolderOpen, Gauge, GitCompareArrows, HardDrive, Info, LayoutGrid, ListPlus, ScanLine, Search,
   Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
 import {
   useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode,
 } from "react";
 import {
-  api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoFolderAt, demoScan,
+  api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoFolderAt, demoHistory, demoReportFolder, demoScan,
   desktop, scanDate, size, type CategoryTotal, type Drive, type Entry, type FolderView,
   type Progress, type Scan,
 } from "./data";
@@ -16,6 +16,8 @@ import { Treemap } from "./Treemap";
 import { Appearance, useAppearance } from "./Appearance";
 import { Applications } from "./Applications";
 import { FileCleanup } from "./FileCleanup";
+import { ScanComparison } from "./ScanComparison";
+import { CleanupQueue, useCleanupQueue } from "./CleanupQueue";
 import {
   appApi, evidenceLabel, findOwner, ownerIndex, roleLabel, type InstalledApp,
 } from "./applications-data";
@@ -25,7 +27,7 @@ import "./styles.css";
 const initialLimit = 120;
 const pageLimit = 600;
 const historyLimit = 8;
-type Tab = "disk" | "apps" | "settings";
+type Tab = "disk" | "apps" | "comparison" | "cleanup" | "settings";
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -49,9 +51,11 @@ function App() {
   const [scan, setScan] = useState(demoScan);
   const [folderId, setFolderId] = useState(demoScan.rootId);
   const [view, setView] = useState<FolderView>(() => demoFolder(demoScan.rootId, "", null, initialLimit));
+  const [viewScanId, setViewScanId] = useState(demoScan.id);
   const [unfiltered, setUnfiltered] = useState<FolderView>(view);
   const [totals, setTotals] = useState<CategoryTotal[]>(demoCategories);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedFromComparison, setSelectedFromComparison] = useState<Entry | null>(null);
   const [search, setSearch] = useState("");
   const [searchKey, setSearchKey] = useState("");
   const [category, setCategory] = useState<string | null>(null);
@@ -62,24 +66,31 @@ function App() {
   const [notice, setNotice] = useState<Notice>(null);
   const [cleanupTarget, setCleanupTarget] = useState<{ entry: Entry; scanId: number; owner?: string } | null>(null);
   const [recycled, setRecycled] = useState<Set<string>>(() => new Set());
+  const queue = useCleanupQueue(setNotice, (files) => {
+    setRecycled((items) => new Set([...items, ...files.map(({ scanId, entry }) => `${scanId}:${entry.id}`)]));
+  });
   const [tab, setTab] = useState<Tab>("disk");
   const [appId, setAppId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const scanInFlight = useRef(false);
   const application = useApplications(setNotice);
   const ownership = useMemo(() => ownerIndex(application.catalog.apps), [application.catalog.apps]);
-  const demo = scan.id === 0;
+  const demo = scan.id <= 0;
   const showingDemo = tab === "disk" ? demo : !desktop;
-  const selected = view.items.find((item) => item.id === selectedId) ?? view.items[0] ?? view.folder;
+  const selected = view.items.find((item) => item.id === selectedId)
+    ?? (selectedFromComparison?.id === selectedId ? selectedFromComparison : null) ?? view.items[0] ?? view.folder;
   const selectedRule = classification(selected.rule);
   const owner = !demo || !desktop ? findOwner(ownership, selected.path) : undefined;
   const selectedRecycled = recycled.has(`${scan.id}:${selected.id}`);
+  const selectedQueued = queue.files.some(({ entry }) => entry.path === selected.path);
+  const reportReady = viewScanId === scan.id && view.folder.id === folderId;
   const filtering = searchKey.trim().length > 0 || category !== null;
 
   function showScan(next: Scan) {
     setScan(next);
     setFolderId(next.rootId);
     setSelectedId(null);
+    setSelectedFromComparison(null);
     setSearch("");
     setSearchKey("");
     setCategory(null);
@@ -109,7 +120,7 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    if (scan.id === 0) setTotals(demoCategories);
+    if (scan.id <= 0) setTotals(demoCategories);
     else void api.categories(scan.id).then((items) => {
       if (active) setTotals(items);
     }).catch((error: unknown) => active && setNotice({ text: message(error), error: true }));
@@ -121,9 +132,10 @@ function App() {
     const render = (folder: FolderView) => {
       if (!active) return;
       setView(folder);
+      setViewScanId(scan.id);
       if (!searchKey.trim() && category === null) setUnfiltered(folder);
     };
-    if (scan.id === 0) render(demoFolder(folderId, searchKey, category, limit));
+    if (scan.id <= 0) render(demoReportFolder(scan.id, folderId, searchKey, category, limit));
     else void api.folder(scan.id, folderId, searchKey, category, limit).then((folder) => {
       render(folder);
     }).catch((error: unknown) => active && setNotice({ text: message(error), error: true }));
@@ -136,6 +148,7 @@ function App() {
     setSearchKey("");
     setCategory(null);
     setSelectedId(null);
+    setSelectedFromComparison(null);
     setLimit(initialLimit);
   }
 
@@ -218,6 +231,16 @@ function App() {
     setNotice(null);
   }
 
+  function openComparedEntry(report: Scan, entry: Entry) {
+    showScan(report);
+    setFolderId(entry.directory ? entry.id : entry.parentId ?? report.rootId);
+    if (!entry.directory) {
+      setSelectedId(entry.id);
+      setSelectedFromComparison(entry);
+    }
+    navigate("disk");
+  }
+
   async function openWindowsSettings() {
     if (!desktop) {
       setNotice({ text: "В Windows эта кнопка откроет страницу установленных приложений." });
@@ -293,7 +316,7 @@ function App() {
                 <Gauge size={17} /> Измерить размеры
               </button>
             )
-          ) : <>
+          ) : tab === "disk" ? <>
           <button type="button" className="button secondary" onClick={() => void chooseFolder()} disabled={busy || picking}>
             <FolderOpen size={16} /> Выбрать папку
           </button>
@@ -306,7 +329,7 @@ function App() {
               onClick={() => void (drivePath ? startScan(drivePath) : chooseFolder())}>
               <ScanLine size={17} /> Сканировать
             </button>
-          )}</>}
+          )}</> : null}
         </div>}
       </header>
 
@@ -319,6 +342,12 @@ function App() {
               </button>
               <button type="button" aria-current={tab === "apps" ? "page" : undefined} onClick={() => navigate("apps")}>
                 <Box size={17} /> Приложения
+              </button>
+              <button type="button" aria-current={tab === "comparison" ? "page" : undefined} onClick={() => navigate("comparison")}>
+                <GitCompareArrows size={17} /> Сравнение
+              </button>
+              <button type="button" aria-current={tab === "cleanup" ? "page" : undefined} onClick={() => navigate("cleanup")}>
+                <Trash2 size={17} /> Очистка{queue.files.length > 0 && <span className="nav-count">{count(queue.files.length)}</span>}
               </button>
               <button type="button" aria-current={tab === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>
                 <Settings size={17} /> Настройки
@@ -360,6 +389,13 @@ function App() {
 
         {tab === "settings" ? (
           <Appearance {...appearance} />
+        ) : tab === "comparison" ? (
+          <ScanComparison activeScan={scan} history={desktop ? history : demoHistory}
+            onOpen={openComparedEntry} identify={(path) => findOwner(ownership, path)?.app.name} />
+        ) : tab === "cleanup" ? (
+          <CleanupQueue queue={queue} notice={noticePanel} identify={(path) => findOwner(ownership, path)?.app.name}
+            onBrowse={() => navigate("disk")}
+            onResolve={({ scanId, entry }) => setCleanupTarget({ entry, scanId, owner: findOwner(ownership, entry.path)?.app.name })} />
         ) : tab === "apps" ? (
           <Applications state={application} selectedId={appId} onSelect={setAppId} notice={noticePanel}
             onInspect={(app, index) => void inspectApp(app, index)}
@@ -523,12 +559,20 @@ function App() {
             <div className="explanation"><Info size={16} /><p>{selectedRule.detail}
               {selected.estimated && <span>Часть объёма оценена по доступным метаданным.</span>}
               {selected.shared && <span>Эти данные уже учтены по другой жёсткой ссылке.</span>}</p></div>
-            <button type="button" className="button secondary reveal" disabled={selectedRecycled} onClick={() => void reveal()}>
+            <button type="button" className="button secondary reveal" disabled={selectedRecycled || !reportReady} onClick={() => void reveal()}>
               <FolderOpen size={16} /> {isWindows ? "Показать в Проводнике" : "Показать в файловом менеджере"}
               <ArrowUpRight size={14} />
             </button>
+            {(!desktop || isWindows && !demo) && selected.parentId !== null
+                && !["windows", "system-file", "recycle", "cloud"].includes(selected.rule) && (
+              <button type="button" className="button secondary cleanup-trigger"
+                disabled={!reportReady || selectedRecycled || queue.busy || selectedQueued}
+                onClick={() => void queue.stage(scan.id, selected)}>
+                <ListPlus size={16} /> {selectedQueued ? "Уже в очереди" : "В очередь очистки"}
+              </button>
+            )}
             {desktop && isWindows && !demo && !selected.directory && (
-              <button type="button" className="button danger-quiet cleanup-trigger" disabled={selectedRecycled}
+              <button type="button" className="button danger-quiet cleanup-trigger" disabled={selectedRecycled || !reportReady || queue.busy}
                 onClick={() => setCleanupTarget({ entry: selected, scanId: scan.id, owner: owner?.app.name })}>
                 <Trash2 size={15} />{selectedRecycled ? "Файл в Корзине" : "В Корзину"}
               </button>
@@ -541,6 +585,8 @@ function App() {
         onDismiss={() => setCleanupTarget(null)}
         onRecycled={() => {
           setRecycled((items) => new Set(items).add(`${cleanupTarget.scanId}:${cleanupTarget.entry.id}`));
+          const queued = queue.files.filter(({ entry }) => entry.path === cleanupTarget.entry.path);
+          if (queued.length) void queue.unstage(queued);
           setCleanupTarget(null);
           setNotice({ text: "Файл перемещён в Корзину. Чтобы обновить размеры, запусти сканирование снова." });
         }} />}

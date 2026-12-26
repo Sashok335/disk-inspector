@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "disk-inspector"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fs2",
  "rusqlite",
@@ -555,6 +555,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "windows",
  "windows-sys 0.61.2",
  "winreg",
 ]

@@ -2,6 +2,7 @@
 
 mod apps;
 mod classify;
+mod cleanup;
 mod model;
 mod platform;
 mod scan;
@@ -23,6 +24,7 @@ struct Engine {
     catalog: Mutex<apps::Catalog>,
     measuring: Mutex<Option<Arc<AtomicBool>>>,
     uninstalling: AtomicBool,
+    cleanup: Arc<cleanup::Cleanup>,
 }
 
 async fn background<T: Send + 'static>(
@@ -129,6 +131,32 @@ async fn reveal_entry(
         platform::reveal(Path::new(&path))
     })
     .await
+}
+
+#[tauri::command]
+async fn prepare_file_cleanup(
+    engine: State<'_, Engine>,
+    scan_id: i64,
+    entry_id: i64,
+) -> Result<cleanup::Prepared, String> {
+    let database = engine.database.clone();
+    let cleanup = Arc::clone(&engine.cleanup);
+    background(move || {
+        let path =
+            store::entry_path(&database, scan_id, entry_id).map_err(|error| error.to_string())?;
+        cleanup.prepare(Path::new(&path))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn recycle_report_file(
+    engine: State<'_, Engine>,
+    token: String,
+    locker: Option<String>,
+) -> Result<cleanup::Outcome, String> {
+    let cleanup = Arc::clone(&engine.cleanup);
+    background(move || cleanup.recycle(&token, locker.as_deref())).await
 }
 
 #[tauri::command]
@@ -273,6 +301,7 @@ fn main() {
                 catalog: Mutex::new(apps::Catalog::default()),
                 measuring: Mutex::new(None),
                 uninstalling: AtomicBool::new(false),
+                cleanup: Arc::new(cleanup::Cleanup::default()),
             });
             Ok(())
         })
@@ -284,6 +313,8 @@ fn main() {
             scan_categories,
             folder_view,
             reveal_entry,
+            prepare_file_cleanup,
+            recycle_report_file,
             installed_apps,
             measure_apps,
             cancel_measurement,

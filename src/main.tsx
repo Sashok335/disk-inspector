@@ -2,7 +2,7 @@ import { createRoot } from "react-dom/client";
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, Box, ChevronRight, Clock3, Database, File, Files,
   Folder, FolderOpen, Gauge, HardDrive, History, Info, LayoutGrid, ListFilter, ScanLine, Search,
-  ShieldCheck, X,
+  ShieldCheck, Trash2, X,
 } from "lucide-react";
 import {
   useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode,
@@ -14,6 +14,7 @@ import {
 } from "./data";
 import { Treemap } from "./Treemap";
 import { Applications } from "./Applications";
+import { FileCleanup } from "./FileCleanup";
 import {
   appApi, evidenceLabel, findOwner, ownerIndex, roleLabel, type InstalledApp,
 } from "./applications-data";
@@ -56,6 +57,8 @@ function App() {
   const [cancelling, setCancelling] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
+  const [cleanupTarget, setCleanupTarget] = useState<{ entry: Entry; scanId: number; owner?: string } | null>(null);
+  const [recycled, setRecycled] = useState<Set<string>>(() => new Set());
   const [tab, setTab] = useState<"disk" | "apps">("disk");
   const [appId, setAppId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -67,6 +70,7 @@ function App() {
   const selected = view.items.find((item) => item.id === selectedId) ?? view.items[0] ?? view.folder;
   const selectedRule = classification(selected.rule);
   const owner = !demo || !desktop ? findOwner(ownership, selected.path) : undefined;
+  const selectedRecycled = recycled.has(`${scan.id}:${selected.id}`);
   const filtering = searchKey.trim().length > 0 || category !== null;
 
   function showScan(next: Scan) {
@@ -442,7 +446,7 @@ function App() {
                         <td><span className="table-category" title={appOwner ? `${info.label} · ${appOwner.app.name}` : info.label}>
                           <i style={{ backgroundColor: info.color }} /><span>{info.label}</span>
                           {appOwner && <small>{appOwner.app.name}</small>}</span></td>
-                        <td className="numeric">{size(entry.bytes)}</td>
+                        <td className="numeric">{recycled.has(`${scan.id}:${entry.id}`) ? "В Корзине" : size(entry.bytes)}</td>
                         <td className="open-column">{entry.directory && (
                           <IconButton label={`Открыть папку ${entry.name}`} onClick={() => enter(entry.id)}>
                             <ChevronRight size={17} /></IconButton>
@@ -514,14 +518,27 @@ function App() {
             <div className="explanation"><Info size={16} /><p>{selectedRule.detail}
               {selected.estimated && <span>Часть объёма оценена по доступным метаданным.</span>}
               {selected.shared && <span>Эти данные уже учтены по другой жёсткой ссылке.</span>}</p></div>
-            <button type="button" className="button secondary reveal" onClick={() => void reveal()}>
+            <button type="button" className="button secondary reveal" disabled={selectedRecycled} onClick={() => void reveal()}>
               <FolderOpen size={16} /> {isWindows ? "Показать в Проводнике" : "Показать в файловом менеджере"}
               <ArrowUpRight size={14} />
             </button>
+            {desktop && isWindows && !demo && !selected.directory && (
+              <button type="button" className="button danger-quiet cleanup-trigger" disabled={selectedRecycled}
+                onClick={() => setCleanupTarget({ entry: selected, scanId: scan.id, owner: owner?.app.name })}>
+                <Trash2 size={15} />{selectedRecycled ? "Файл в Корзине" : "В Корзину"}
+              </button>
+            )}
           </section>
         </aside>
         </>}
       </div>
+      {cleanupTarget && <FileCleanup {...cleanupTarget}
+        onDismiss={() => setCleanupTarget(null)}
+        onRecycled={() => {
+          setRecycled((items) => new Set(items).add(`${cleanupTarget.scanId}:${cleanupTarget.entry.id}`));
+          setCleanupTarget(null);
+          setNotice({ text: "Файл перемещён в Корзину. Чтобы обновить размеры, запусти сканирование снова." });
+        }} />}
     </div>
   );
 }

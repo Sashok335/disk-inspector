@@ -1,12 +1,12 @@
 use crate::model::Entry;
 use serde::Serialize;
-use std::{path::Path, sync::Mutex};
+use std::sync::Mutex;
 
 #[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
-use crate::{platform, store::CLEANUP_LIMIT};
+use crate::store::CLEANUP_LIMIT;
 #[cfg(windows)]
 use std::collections::{HashMap, HashSet};
 
@@ -56,9 +56,10 @@ pub struct BatchItem {
 pub struct Prepared {
     pub token: String,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lockers: Option<Vec<Locker>>,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Locker {
@@ -78,17 +79,17 @@ pub enum Outcome {
 }
 
 impl Cleanup {
-    pub fn prepare(&self, path: &Path) -> Result<Prepared, String> {
+    pub fn prepare(&self, entry: &Entry) -> Result<Prepared, String> {
         #[cfg(windows)]
         {
             let mut state = self.state.lock().map_err(|error| error.to_string())?;
-            let (pending, prepared) = windows::Pending::prepare(path)?;
+            let (pending, prepared) = windows::Pending::from_report(entry)?;
             state.pending = Some(pending);
             Ok(prepared)
         }
         #[cfg(not(windows))]
         {
-            let _ = path;
+            let _ = entry;
             Err("Перемещение в Корзину доступно в версии для Windows.".into())
         }
     }
@@ -97,6 +98,13 @@ impl Cleanup {
         #[cfg(windows)]
         {
             let mut state = self.state.lock().map_err(|error| error.to_string())?;
+            if let Some(file) = state.queue.get_mut(token) {
+                let result = file.recycle(locker)?;
+                if matches!(result, Outcome::Recycled) {
+                    state.queue.remove(token);
+                }
+                return Ok(result);
+            }
             let pending = state.pending
                 .as_mut()
                 .filter(|item| item.token == token)
@@ -114,21 +122,28 @@ impl Cleanup {
         }
     }
 
+    pub fn inspect_queued(&self, token: &str) -> Result<Prepared, String> {
+        #[cfg(windows)]
+        {
+            let mut state = self.state.lock().map_err(|error| error.to_string())?;
+            state.queue.get_mut(token)
+                .ok_or("Файл уже отсутствует в очереди.")?
+                .inspect()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = token;
+            Err("Очистка доступна в версии для Windows.".into())
+        }
+    }
+
     #[cfg(windows)]
     pub fn stage(&self, scan_id: i64, entries: Vec<Entry>) -> Result<Staged, String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         let mut sources: HashSet<_> = state.queue.values().map(|pending| pending.path().to_owned()).collect();
         let mut staged = Staged::default();
         for entry in entries {
-            let result = windows::Pending::prepare(Path::new(&entry.path)).and_then(|(file, prepared)| {
-                if platform::display_path(file.path()) != entry.path {
-                    return Err("Путь файла изменился. Обнови отчёт перед очисткой.".into());
-                }
-                if file.len() != entry.logical_bytes {
-                    return Err("Размер файла изменился. Обнови отчёт перед очисткой.".into());
-                }
-                Ok((file, prepared))
-            });
+            let result = windows::Pending::from_report(&entry);
             match result {
                 Ok((file, _)) if sources.contains(file.path()) => staged.already_queued += 1,
                 Ok((file, prepared)) if state.queue.len() < CLEANUP_LIMIT => {

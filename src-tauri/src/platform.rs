@@ -21,20 +21,21 @@ pub fn display_path(path: &Path) -> String {
     text.into_owned()
 }
 
+#[cfg(not(windows))]
 fn drive(path: String, label: String) -> Option<Drive> {
     let total = fs2::total_space(&path).ok()?;
     let free = fs2::available_space(&path).ok()?;
     Some(Drive {
         path,
         label,
-        total,
-        free,
+        total: Some(total),
+        free: Some(free),
     })
 }
 
 #[cfg(windows)]
 pub fn drives() -> Vec<Drive> {
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
     let mask = unsafe { GetLogicalDrives() };
     (0..26)
         .filter(|&bit| mask & (1 << bit) != 0)
@@ -45,10 +46,15 @@ pub fn drives() -> Vec<Drive> {
             if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3) {
                 return None;
             }
-            drive(
-                format!("{}:\\", letter as char),
-                format!("Локальный диск {}", letter as char),
-            )
+            let mut free = 0;
+            let mut total = 0;
+            let known = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) != 0 };
+            Some(Drive {
+                path: format!("{}:\\", letter as char),
+                label: format!("Локальный диск {}", letter as char),
+                total: known.then_some(total),
+                free: known.then_some(free),
+            })
         })
         .collect()
 }

@@ -1,6 +1,6 @@
 import { ArrowUpRight, ChevronRight, File, Folder, Info } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, demoCompare, desktop, size, type Comparison, type Entry, type Scan } from "./data";
+import { api, demoCompare, desktop, reportSource, size, type Comparison, type Entry, type Scan } from "./data";
 
 const pageSize = 120;
 const reportDate = new Intl.DateTimeFormat("ru-RU", {
@@ -24,15 +24,17 @@ export function ScanComparison({ history, activeScan, onOpen, identify }: {
   const reports = history.filter((report) => history.some((earlier) => earlier.root === report.root && earlier.id < report.id));
   const [newerId, setNewerId] = useState(activeScan.id);
   const [olderId, setOlderId] = useState<number | null>(null);
-  const [trail, setTrail] = useState<Entry[]>([]);
+  const [folder, setFolder] = useState<{ pair: string; trail: Entry[] } | null>(null);
   const [limit, setLimit] = useState(pageSize);
   const [loaded, setLoaded] = useState<{ key: string; report?: Comparison; error?: string } | null>(null);
   const newer = reports.find(({ id }) => id === newerId) ?? reports[0];
   const olderReports = history.filter((report) => newer && report.root === newer.root && report.id < newer.id);
   const older = olderReports.find(({ id }) => id === olderId) ?? olderReports[0];
-  const parentPath = trail.at(-1)?.path ?? null;
   const oldId = older?.id;
   const newId = newer?.id;
+  const pair = `${oldId}:${newId}`;
+  const trail = folder?.pair === pair ? folder.trail : [];
+  const parentPath = trail.at(-1)?.path ?? null;
   const key = JSON.stringify([oldId, newId, parentPath, limit]);
 
   useEffect(() => {
@@ -53,7 +55,7 @@ export function ScanComparison({ history, activeScan, onOpen, identify }: {
   const partial = newer && older && (newer.skipped > 0 || older.skipped > 0 || newer.estimatedFiles > 0 || older.estimatedFiles > 0);
 
   function changeFolder(path: Entry[]) {
-    setTrail(path);
+    setFolder({ pair, trail: path });
     setLimit(pageSize);
   }
 
@@ -70,7 +72,7 @@ export function ScanComparison({ history, activeScan, onOpen, identify }: {
           }}>{olderReports.map((report) => <option key={report.id} value={report.id}>{reportDate(report.createdAt)}</option>)}</select></label>
           <label><span>Стало</span><select value={newer.id} onChange={(event) => {
             setNewerId(Number(event.target.value)); setOlderId(null); changeFolder([]);
-          }}>{reports.map((report) => <option key={report.id} value={report.id}>{report.root} · {reportDate(report.createdAt)}</option>)}</select></label>
+          }}>{reports.map((report) => <option key={report.id} value={report.id}>{reportSource(report)} · {reportDate(report.createdAt)}</option>)}</select></label>
         </div>
         <div className="metrics comparison-metrics">
           <div className="metric"><div><span>Было учтено</span><strong>{size(older.bytes)}</strong></div></div>
@@ -81,7 +83,7 @@ export function ScanComparison({ history, activeScan, onOpen, identify }: {
         <section className="panel comparison-list" aria-busy={!result} aria-label="Изменения по папкам и файлам">
           <div className="panel-heading"><h2>Изменения по размеру</h2></div>
           <nav className="breadcrumbs comparison-path" aria-label="Путь в сравнении">
-            <button type="button" onClick={() => changeFolder([])} aria-current={trail.length === 0 ? "page" : undefined}>{newer.root}</button>
+            <button type="button" onClick={() => changeFolder([])} aria-current={trail.length === 0 ? "page" : undefined}>{reportSource(newer)}</button>
             {trail.map((folder, index) => <span key={folder.path}><ChevronRight size={14} />
               <button type="button" onClick={() => changeFolder(trail.slice(0, index + 1))}
                 aria-current={index === trail.length - 1 ? "page" : undefined}>{folder.name}</button></span>)}

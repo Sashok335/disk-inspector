@@ -1,10 +1,10 @@
 use crate::model::{CategoryTotal, Comparison, Entry, EntryChange, FolderView, Scan};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
 pub const HISTORY_LIMIT: usize = 8;
 const SCAN_COLUMNS: &str = "id, root_id, root, created_at, files, folders, bytes,
-    logical_bytes, skipped, estimated_files, duration_ms";
+    logical_bytes, skipped, estimated_files, duration_ms, source";
 const ENTRY_COLUMNS: &str = "id, parent_id, name, path, directory, bytes,
     logical_bytes, rule, estimated, shared";
 pub const CLEANUP_LIMIT: usize = 1000;
@@ -17,14 +17,16 @@ pub fn connect(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 pub fn initialize(path: &Path) -> rusqlite::Result<()> {
-    let connection = connect(path)?;
+    let mut connection = connect(path)?;
     connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
-    connection.execute_batch(
+    let schema = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    schema.execute_batch(
         "CREATE TABLE IF NOT EXISTS scans (
             id INTEGER PRIMARY KEY,
             root_id INTEGER NOT NULL DEFAULT 0,
             root TEXT NOT NULL,
+            source TEXT,
             created_at INTEGER NOT NULL,
             files INTEGER NOT NULL DEFAULT 0,
             folders INTEGER NOT NULL DEFAULT 0,
@@ -58,7 +60,16 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
             bytes INTEGER NOT NULL,
             PRIMARY KEY (scan_id, category)
         );",
-    )
+    )?;
+    let has_source: bool = schema.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('scans') WHERE name = 'source')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_source {
+        schema.execute_batch("ALTER TABLE scans ADD COLUMN source TEXT;")?;
+    }
+    schema.commit()
 }
 
 fn scan(row: &Row<'_>) -> rusqlite::Result<Scan> {
@@ -66,6 +77,7 @@ fn scan(row: &Row<'_>) -> rusqlite::Result<Scan> {
         id: row.get(0)?,
         root_id: row.get(1)?,
         root: row.get(2)?,
+        source: row.get(11)?,
         created_at: row.get(3)?,
         files: row.get(4)?,
         folders: row.get(5)?,
@@ -124,6 +136,15 @@ pub fn entry_path(path: &Path, scan_id: i64, entry_id: i64) -> rusqlite::Result<
         "SELECT path FROM entries WHERE scan_id = ?1 AND id = ?2",
         params![scan_id, entry_id],
         |row| row.get(0),
+    )
+}
+
+pub fn report_file(path: &Path, scan_id: i64, entry_id: i64) -> rusqlite::Result<Entry> {
+    connect(path)?.query_row(
+        &format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE scan_id = ?1 AND id = ?2
+            AND directory = 0 AND rule NOT IN ('windows', 'system-file', 'recycle', 'cloud')"),
+        params![scan_id, entry_id],
+        entry,
     )
 }
 
@@ -279,4 +300,31 @@ pub fn cleanup_files(database: &Path, scan_id: i64, entry_id: i64) -> Result<Vec
         return Err("В этом объекте нет доступных для очистки файлов из отчёта.".into());
     }
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_history_survives_the_source_column_migration() {
+        let directory = std::env::temp_dir().join(format!("disk-inspector-migrate-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let db = directory.join("index.sqlite3");
+        initialize(&db).unwrap();
+        let connection = connect(&db).unwrap();
+        connection.execute_batch("ALTER TABLE scans DROP COLUMN source;").unwrap();
+        connection.execute("INSERT INTO scans (id, root_id, root, created_at, bytes) VALUES (9, 17, ?1, 123, 4096)",
+            [r"C:\UserData"]).unwrap();
+        drop(connection);
+
+        initialize(&db).unwrap();
+        initialize(&db).unwrap();
+        let reports = history(&db).unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!((reports[0].id, reports[0].root_id, reports[0].bytes), (9, 17, 4096));
+        assert_eq!(reports[0].root, r"C:\UserData");
+        assert!(reports[0].source.is_none());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

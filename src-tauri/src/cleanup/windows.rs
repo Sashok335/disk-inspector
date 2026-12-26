@@ -1,5 +1,5 @@
 use super::{Locker, Outcome, Prepared};
-use crate::platform;
+use crate::{model::Entry, platform};
 use ::windows::{
     core::PCWSTR,
     Win32::{
@@ -163,6 +163,7 @@ impl Pending {
         let prepared = Prepared {
             token: token.clone(),
             path: display,
+            lockers: None,
         };
         Ok((
             Self {
@@ -180,8 +181,15 @@ impl Pending {
         &self.path
     }
 
-    pub fn len(&self) -> u64 {
-        self.identity.size
+    pub fn from_report(entry: &Entry) -> Result<(Self, Prepared), String> {
+        let (file, prepared) = Self::prepare(Path::new(&entry.path))?;
+        if prepared.path != entry.path {
+            return Err("Путь файла изменился. Обнови отчёт перед очисткой.".into());
+        }
+        if file.identity.size != entry.logical_bytes {
+            return Err("Размер файла изменился. Обнови отчёт перед очисткой.".into());
+        }
+        Ok((file, prepared))
     }
 
     fn verify(&self) -> Result<(), String> {
@@ -189,6 +197,17 @@ impl Pending {
             return Err("Файл изменился после подтверждения. Открой карточку снова.".into());
         }
         Ok(())
+    }
+
+    pub fn inspect(&mut self) -> Result<Prepared, String> {
+        self.verify()?;
+        let lockers = if matches!(probe(&self.path)?, Probe::Locked) {
+            Some(self.read_lockers()?)
+        } else {
+            self.offered.clear();
+            None
+        };
+        Ok(Prepared { token: self.token.clone(), path: platform::display_path(&self.path), lockers })
     }
 
     pub fn recycle(&mut self, selected: Option<&str>) -> Result<Outcome, String> {
@@ -221,6 +240,10 @@ impl Pending {
     }
 
     fn conflict(&mut self) -> Result<Outcome, String> {
+        Ok(Outcome::Locked { lockers: self.read_lockers()? })
+    }
+
+    fn read_lockers(&mut self) -> Result<Vec<Locker>, String> {
         let lockers: Vec<_> = lockers(&self.path)?
             .into_iter()
             .map(|process| {
@@ -238,7 +261,7 @@ impl Pending {
             .filter(|locker| locker.can_stop)
             .map(|locker| locker.key.clone())
             .collect();
-        Ok(Outcome::Locked { lockers })
+        Ok(lockers)
     }
 }
 

@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
-export type Drive = { path: string; label: string; total: number; free: number };
+export type Drive = { path: string; label: string; total: number | null; free: number | null };
 export type Progress = {
   files: number;
   folders: number;
@@ -13,6 +13,7 @@ export type Scan = Omit<Progress, "currentPath"> & {
   id: number;
   rootId: number;
   root: string;
+  source?: string | null;
   createdAt: number;
   logicalBytes: number;
   estimatedFiles: number;
@@ -39,6 +40,20 @@ export type Staged = { files: QueuedFile[]; alreadyQueued: number; skipped: numb
 export type BatchItem = { token: string; recycled: boolean; locked: boolean; error: string | null };
 
 export const desktop = isTauri();
+export const reportSource = (scan: Scan) => scan.source ?? scan.root;
+
+export function pathKey(value: string) {
+  if (!value) return "";
+  const windowsPath = /^[A-Za-z]:|^\\\\/.test(value);
+  if (!windowsPath) return value.replace(/\/+$/, "") || "/";
+  return value.replace(/\//g, "\\").replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "")
+    .replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+export function recentReport(history: Scan[], source: string) {
+  const target = pathKey(source);
+  return history.find((scan) => pathKey(reportSource(scan)) === target) ?? null;
+}
 export const api = {
   drives: () => invoke<Drive[]>("list_drives"),
   history: () => invoke<Scan[]>("scan_history"),

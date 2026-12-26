@@ -36,7 +36,8 @@ pub fn run(
     on_progress: impl Fn(Progress),
 ) -> Result<Option<Scan>, Box<dyn std::error::Error>> {
     let started = Instant::now();
-    let root = root
+    let source = std::path::absolute(root)?;
+    let root = source
         .canonicalize()
         .map_err(|error| format!("Не удалось открыть выбранную папку: {error}"))?;
     let children =
@@ -44,6 +45,7 @@ pub fn run(
     let root_metadata = root.metadata()?;
     let index_path = display_path(&database.canonicalize()?);
     let root_text = display_path(&root);
+    let source_text = display_path(&source);
     let root_name = root
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -53,8 +55,8 @@ pub fn run(
     let mut connection = store::connect(database)?;
     let transaction = connection.transaction()?;
     transaction.execute(
-        "INSERT INTO scans (root, created_at) VALUES (?1, ?2)",
-        params![root_text, created_at],
+        "INSERT INTO scans (root, created_at, source) VALUES (?1, ?2, ?3)",
+        params![root_text, created_at, source_text],
     )?;
     let scan_id = transaction.last_insert_rowid();
     let mut insert = transaction.prepare(INSERT_ENTRY)?;
@@ -263,6 +265,7 @@ pub fn run(
         id: scan_id,
         root_id,
         root: root_text,
+        source: Some(source_text),
         created_at,
         files: progress.files,
         folders: progress.folders,

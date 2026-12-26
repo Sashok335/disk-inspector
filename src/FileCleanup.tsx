@@ -3,14 +3,15 @@ import { LockKeyhole, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Entry } from "./data";
 
-type Prepared = { token: string; path: string };
 type Locker = { key: string; pid: number; name: string; canStop: boolean };
+type Prepared = { token: string; path: string; lockers?: Locker[] };
 type Outcome = { status: "recycled" } | { status: "locked"; lockers: Locker[] };
 
-export function FileCleanup({ entry, scanId, owner, onDismiss, onRecycled }: {
+export function FileCleanup({ entry, scanId, owner, queueToken, onDismiss, onRecycled }: {
   entry: Entry;
   scanId: number;
   owner?: string;
+  queueToken?: string;
   onDismiss: () => void;
   onRecycled: () => void;
 }) {
@@ -26,14 +27,19 @@ export function FileCleanup({ entry, scanId, owner, onDismiss, onRecycled }: {
     let active = true;
     const element = dialog.current;
     element?.showModal();
-    void invoke<Prepared>("prepare_file_cleanup", { scanId, entryId: entry.id })
-      .then((result) => { if (active) setPrepared(result); })
+    const inspection = queueToken ? invoke<Prepared>("inspect_cleanup_item", { token: queueToken })
+      : invoke<Prepared>("prepare_file_cleanup", { scanId, entryId: entry.id });
+    void inspection.then((result) => {
+      if (!active) return;
+      setPrepared(result);
+      setLockers(result.lockers ?? null);
+    })
       .catch((failure: unknown) => { if (active) setError(String(failure)); });
     return () => {
       active = false;
       if (element?.open) element.close();
     };
-  }, [entry.id, scanId]);
+  }, [entry.id, scanId, queueToken]);
 
   async function recycle(locker: string | null) {
     if (!prepared || running.current) return;

@@ -185,6 +185,9 @@ svg.lucide { flex-shrink: 0; stroke-width: 1.6; }
 .sections button[aria-current="page"] { color: var(--text); border-color: var(--line); background: var(--raised); }
 .sections button[aria-current="page"] svg { color: var(--accent); }
 .side-heading { margin: 0 0 8px; padding-inline: 8px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.drive-heading { display: flex; justify-content: space-between; align-items: center; gap: 4px; margin-bottom: 4px; }
+.drive-heading .side-heading { margin: 0; }
+.drive-heading .icon-button { width: 28px; height: 28px; }
 .history-heading { margin-top: 24px; }
 .drive-list, .history { display: grid; gap: 4px; }
 .drive {
@@ -213,6 +216,7 @@ svg.lucide { flex-shrink: 0; stroke-width: 1.6; }
 .privacy { display: flex; align-items: center; gap: 8px; padding: 12px 4px 0; margin-top: 24px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
 
 .main { min-width: 0; padding: 24px; }
+.storage-empty-main { grid-column: 2 / -1; width: min(100%, 1120px); }
 .page-heading { display: flex; justify-content: space-between; align-items: end; gap: 12px; margin-bottom: 20px; }
 .page-heading > div { min-width: 0; }
 h1 { font-size: clamp(26px, 2.5vw, 36px); font-weight: 500; line-height: 1.15; }
@@ -238,7 +242,7 @@ h1 { font-size: clamp(26px, 2.5vw, 36px); font-weight: 500; line-height: 1.15; }
 .notice.error { color: var(--danger); background: var(--danger-surface); border-color: var(--danger); }
 .scan-progress > div { flex: 1; min-width: 0; }
 .scan-progress strong, .scan-progress small { display: block; }
-.scan-progress strong { font-weight: 500; color: var(--text); }
+.scan-progress strong { font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
 .scan-progress small, .progress-stats { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scan-spinner { flex: 0 0 16px; height: 16px; border: 2px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 850ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

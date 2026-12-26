@@ -5,8 +5,8 @@ use serde::Serialize;
 pub struct Drive {
     pub path: String,
     pub label: String,
-    pub total: u64,
-    pub free: u64,
+    pub total: Option<u64>,
+    pub free: Option<u64>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -25,6 +25,7 @@ pub struct Scan {
     pub id: i64,
     pub root_id: i64,
     pub root: String,
+    pub source: Option<String>,
     pub created_at: i64,
     pub files: u64,
     pub folders: u64,

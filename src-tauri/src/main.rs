@@ -154,9 +154,11 @@ async fn prepare_file_cleanup(
     let database = engine.database.clone();
     let cleanup = Arc::clone(&engine.cleanup);
     background(move || {
-        let path =
-            store::entry_path(&database, scan_id, entry_id).map_err(|error| error.to_string())?;
-        cleanup.prepare(Path::new(&path))
+        let entry = store::report_file(&database, scan_id, entry_id).map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => "Этот файл недоступен для очистки из отчёта.".into(),
+            _ => error.to_string(),
+        })?;
+        cleanup.prepare(&entry)
     })
     .await
 }
@@ -169,6 +171,15 @@ async fn recycle_report_file(
 ) -> Result<cleanup::Outcome, String> {
     let cleanup = Arc::clone(&engine.cleanup);
     background(move || cleanup.recycle(&token, locker.as_deref())).await
+}
+
+#[tauri::command]
+async fn inspect_cleanup_item(
+    engine: State<'_, Engine>,
+    token: String,
+) -> Result<cleanup::Prepared, String> {
+    let cleanup = Arc::clone(&engine.cleanup);
+    background(move || cleanup.inspect_queued(&token)).await
 }
 
 #[tauri::command]
@@ -388,6 +399,7 @@ fn main() {
             reveal_entry,
             prepare_file_cleanup,
             recycle_report_file,
+            inspect_cleanup_item,
             stage_cleanup,
             unstage_cleanup,
             recycle_cleanup,

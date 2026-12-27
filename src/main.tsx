@@ -15,6 +15,7 @@ import {
 } from "./data";
 import { Treemap } from "./Treemap";
 import { StorageOverview } from "./StorageOverview";
+import { Inspector } from "./Inspector";
 import { Appearance, useAppearance } from "./Appearance";
 import { Applications } from "./Applications";
 import { FileCleanup } from "./FileCleanup";
@@ -460,14 +461,14 @@ function App() {
               <button type="button" aria-current={tab === "cleanup" || tab === "journal" ? "page" : undefined} onClick={() => navigate("cleanup")}>
                 <Trash2 size={17} /> Очистка{queue.files.length > 0 && <span className="nav-count">{count(queue.files.length)}</span>}
               </button>
-              <button type="button" aria-current={tab === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>
-                <Settings size={17} /> Настройки
-              </button>
               <button type="button" aria-current={tab === "search" ? "page" : undefined} onClick={() => navigate("search")}>
                 <Search size={17} /> Поиск
               </button>
               <button type="button" aria-current={tab === "games" ? "page" : undefined} onClick={() => navigate("games")}>
                 <Gamepad2 size={17} /> Игры
+              </button>
+              <button type="button" aria-current={tab === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>
+                <Settings size={17} /> Настройки
               </button>
             </nav>
             {tab === "disk" && <>
@@ -637,7 +638,7 @@ function App() {
           </>}
         </main>
 
-        {activeReport && <aside className="inspector" aria-label="Сведения об отчёте">
+        {activeReport && <Inspector label="Сведения об отчёте">
           <section className="panel category-panel">
             <div className="panel-heading"><div className="panel-title"><h2>По категориям</h2><p className="quiet">Объём по всему отчёту</p></div></div>
             <div className="category-chart">
@@ -718,7 +719,7 @@ function App() {
               </button>
             )}
           </section>}
-        </aside>}
+        </Inspector>}
         </>}
       </div>
       {cleanupTarget && <FileCleanup {...cleanupTarget}

@@ -7,6 +7,7 @@
   --panel-radius: 14px;
   --header-height: 66px;
   --workspace-padding: 28px;
+  --scroll-thumb: color-mix(in srgb, var(--muted) 55%, transparent);
   --mono: "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace;
   color: var(--text);
   background: var(--page);
@@ -92,6 +93,12 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; }
+html { scroll-padding-top: var(--header-height); }
+:is(html, .sidebar, .breadcrumbs, .table-scroll, .history, .drive-list, .locker-list, .uninstall-dialog) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+.sidebar:not(:hover, :focus-within) { scrollbar-color: transparent transparent; }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .56; }
@@ -376,8 +383,9 @@ tr.selected td:first-child { box-shadow: inset 2px 0 var(--accent); }
 .table-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 40px; padding: 4px 16px; color: var(--muted); border-top: 1px solid var(--line); font-size: 12px; }
 
 .inspector {
-  grid-column: 3; grid-row: 2; position: sticky; top: var(--header-height); display: grid; gap: 16px; align-content: start;
-  max-height: calc(100dvh - var(--header-height)); align-self: start; overflow-y: auto;
+  grid-column: 3; grid-row: 2; position: sticky;
+  top: min(var(--header-height), calc(100dvh - var(--inspector-height, 0px)));
+  display: grid; gap: 16px; align-content: start; align-self: start;
   min-width: 0; padding: var(--workspace-padding) var(--workspace-padding) var(--workspace-padding) 0;
 }
 .category-panel, .detail-panel, .apps-inspector .panel { padding-bottom: 12px; }
@@ -614,11 +622,12 @@ button.tool-row-object:hover { color: var(--accent); }
 @media (max-width: 1040px) {
   .app { grid-template-columns: 172px minmax(0, 1fr); grid-template-rows: var(--header-height) auto minmax(0, 1fr); }
   .main { padding-bottom: 16px; }
-  .inspector { grid-column: 2; grid-row: 3; grid-template-columns: repeat(2, minmax(0, 1fr)); position: static; max-height: none; overflow: visible; padding: 0 var(--workspace-padding) 24px; }
+  .inspector { grid-column: 2; grid-row: 3; grid-template-columns: repeat(2, minmax(0, 1fr)); position: static; padding: 0 var(--workspace-padding) 24px; }
   .apps-size-note { grid-column: 1 / -1; }
   .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
+  html { scroll-padding-top: 0; }
   .app, .workspace { display: block; }
   .titlebar { position: static; align-items: flex-start; flex-direction: column; gap: 8px; padding: 12px; }
   .compact-brand { display: flex; }
@@ -673,6 +682,10 @@ button.tool-row-object:hover { color: var(--accent); }
 }
 @media (max-width: 400px) {
   .sections button { flex-direction: column; gap: 2px; }
+}
+@media (forced-colors: active) {
+  :is(html, .sidebar, .breadcrumbs, .table-scroll, .history, .drive-list, .locker-list, .uninstall-dialog),
+  .sidebar:not(:hover, :focus-within) { scrollbar-color: auto; scrollbar-width: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }

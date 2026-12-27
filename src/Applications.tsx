@@ -7,6 +7,7 @@ import {
   evidenceLabel, roleLabel, type AppSize, type InstalledApp,
 } from "./applications-data";
 import { count, size } from "./data";
+import { Inspector } from "./Inspector";
 import type { ApplicationState } from "./useApplications";
 
 type Props = {
@@ -221,7 +222,7 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
         </section>
       </main>
 
-      <aside className="inspector apps-inspector" aria-label="Сведения о программе">
+      <Inspector className="apps-inspector" label="Сведения о программе">
         <section className="panel app-inspector-panel">
           <div className="panel-heading"><h2>О программе</h2></div>
           {chosen ? <>
@@ -261,7 +262,7 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
           </div>
         </section>
         <div className="apps-size-note"><Info size={15} /><p>Замер показывает объём известных папок. Сколько места освободится, зависит от деинсталлятора.</p></div>
-      </aside>
+      </Inspector>
       {confirm && <UninstallDialog app={confirm} onDismiss={() => setConfirm(null)} onConfirm={() => {
         setConfirm(null);
         void state.uninstall(confirm);

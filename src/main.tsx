@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, Box, ChevronRight, Clock3, File,
-  Folder, FolderOpen, Gamepad2, Gauge, GitCompareArrows, HardDrive, Info, LayoutGrid, ListPlus, RefreshCw, ScanLine, Search,
+  Folder, FolderOpen, Gamepad2, Gauge, GitCompareArrows, HardDrive, Info, ListPlus, RefreshCw, ScanLine, Search,
   Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
 import {
@@ -14,6 +14,7 @@ import {
   type Progress, type Scan,
 } from "./data";
 import { Treemap } from "./Treemap";
+import { StorageOverview } from "./StorageOverview";
 import { Appearance, useAppearance } from "./Appearance";
 import { Applications } from "./Applications";
 import { FileCleanup } from "./FileCleanup";
@@ -27,6 +28,7 @@ import {
   appApi, evidenceLabel, findOwner, ownerIndex, roleLabel, type InstalledApp,
 } from "./applications-data";
 import { useApplications, type Notice } from "./useApplications";
+import "@fontsource-variable/manrope";
 import "./styles.css";
 
 const initialLimit = 120;
@@ -34,6 +36,16 @@ const pageLimit = 600;
 const historyLimit = 8;
 const demoRoot = demoFolder(demoScan.rootId, "", null, initialLimit);
 type Tab = "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
+const tabLabels: Record<Tab, string> = {
+  disk: "Хранилище", apps: "Приложения", comparison: "Сравнение", cleanup: "Очистка",
+  journal: "Журнал очистки", settings: "Настройки", search: "Поиск по дискам", games: "Игры",
+};
+
+function Brand({ compact = false }: { compact?: boolean }) {
+  return <div className={`app-title${compact ? " compact-brand" : " sidebar-brand"}`}>
+    <span className="app-logo" aria-hidden="true"><i /><i /><i /></span><span>Disk Inspector</span>
+  </div>;
+}
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -300,6 +312,7 @@ function App() {
     currentTab.current = next;
     setTab(next);
     setNotice(null);
+    window.scrollTo(0, 0);
   }
 
   function openComparedEntry(report: Scan, entry: Entry) {
@@ -391,9 +404,10 @@ function App() {
   return (
     <div className="app">
       <header className="titlebar">
-        <div className="app-title">
-          <div className="app-logo" aria-hidden="true"><LayoutGrid size={19} /></div>
-          <span>Анализатор диска</span>
+        <Brand compact />
+        <div className="toolbar-route">
+          <strong>{tabLabels[tab]}</strong>
+          {tab === "disk" && targetPath && <><ChevronRight size={14} aria-hidden="true" /><code title={targetPath}>{targetPath}</code></>}
         </div>
         {tab !== "settings" && <div className="title-actions">
           <span className={showingDemo ? "state-pill demo" : "state-pill"}>
@@ -432,6 +446,7 @@ function App() {
       <div className="workspace">
         <aside className="sidebar" aria-label="Навигация">
           <div className={tab === "disk" ? "side-content with-drives" : "side-content"}>
+            <Brand />
             <nav className="sections" aria-label="Разделы">
               <button type="button" aria-current={tab === "disk" ? "page" : undefined} onClick={() => navigate("disk")}>
                 <HardDrive size={17} /> Хранилище
@@ -515,8 +530,8 @@ function App() {
             onReveal={(app, index) => void revealApp(app, index)} onSettings={() => void openWindowsSettings()}
             revealLabel={isWindows ? "Показать в Проводнике" : "Открыть папку"} />
         ) : <>
-        <main className={activeReport ? "main" : "main storage-empty-main"} aria-busy={scanningSelected || loadingStorage}>
-          <div className="page-heading">
+        <main className={activeReport ? "main storage-main" : "main storage-main storage-empty-main"} aria-busy={scanningSelected || loadingStorage}>
+          <div className="page-heading storage-heading">
             <div><h1>Обзор хранилища</h1>{targetPath && <p className="volume-path" title={targetPath}><HardDrive size={16} />{targetPath}</p>}</div>
             {activeReport && !demo && <span className="scan-date"><Clock3 size={14} />{scanDate(scan.createdAt)}</span>}
           </div>
@@ -531,12 +546,8 @@ function App() {
             </div>
           )}
 
+          <StorageOverview scan={activeReport} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
           {!activeReport ? <>
-            {volumeTotal != null && volumeFree != null && <div className="metrics">
-              <div className="metric"><div><span>Занято на диске</span><strong>{size(Math.max(0, volumeTotal - volumeFree))}</strong></div></div>
-              <div className="metric"><div><span>Свободно</span><strong>{size(volumeFree)}</strong></div></div>
-              <div className="metric"><div><span>Ёмкость диска</span><strong>{size(volumeTotal)}</strong></div></div>
-            </div>}
             <div className="panel tool-empty" role="status">
               <p>{loadingStorage ? "Загружаю диски и историю…" : scanningSelected ? "Готовлю отчёт по выбранной папке…"
                 : targetPath ? "Для этого диска или папки пока нет отчёта" : "Выбери диск или папку"}</p>
@@ -544,26 +555,10 @@ function App() {
             </div>
           </> : <>
 
-          <div className="metrics">
-            <div className="metric">
-              <div><span>Учтено на диске</span><strong>{size(scan.bytes)}</strong>
-                <small>{capacity?.total != null ? `из ${size(capacity.total)}` : capacity ? "на выбранном диске" : "в выбранной папке"}</small></div>
-            </div>
-            <div className="metric">
-              <div><span>Файлы</span><strong>{count(scan.files)}</strong><small>{count(scan.folders)} папок</small></div>
-            </div>
-            <div className="metric">
-              <div><span>Время сканирования</span><strong>{elapsed}</strong>
-                <small title={scan.estimatedFiles ? `Оценка размера для ${count(scan.estimatedFiles)} файлов` : undefined}>
-                  {scan.skipped ? `Пропущено: ${count(scan.skipped)}` : scan.estimatedFiles ? `Оценок: ${count(scan.estimatedFiles)}` : "Обход завершён"}
-                </small></div>
-            </div>
-          </div>
-
           <section className="panel map-panel">
-            <div className="panel-heading">
-              <h2>Карта диска</h2>
-              {unfiltered && <span className="quiet" title={unfiltered.folder.path}>{filtering ? unfiltered.folder.name : "Крупнейшие объекты"}</span>}
+            <div className="panel-heading map-heading">
+              <div><h2>Карта диска</h2><p className="quiet">Площадь блока показывает размер</p></div>
+              {unfiltered && <span className="map-location" title={unfiltered.folder.path}><Folder size={15} />{unfiltered.folder.name}</span>}
             </div>
             {unfiltered ? <Treemap items={unfiltered.items} selected={reportReady ? selected.id : undefined} onOpen={openEntry}
               totalBytes={unfiltered.folder.bytes} empty="Здесь нет объектов с ненулевым размером" />
@@ -644,8 +639,7 @@ function App() {
 
         {activeReport && <aside className="inspector" aria-label="Сведения об отчёте">
           <section className="panel category-panel">
-            <div className="panel-heading"><div className="panel-title"><h2>По категориям</h2></div>
-              <span className="quiet">Весь отчёт</span></div>
+            <div className="panel-heading"><div className="panel-title"><h2>По категориям</h2><p className="quiet">Объём по всему отчёту</p></div></div>
             <div className="category-chart">
               {totals.filter((item) => item.bytes > 0).map((item) => (
                 <span key={item.category} style={{ "--category-color": categories[item.category]?.color ?? categories.other.color,
@@ -674,7 +668,7 @@ function App() {
           </section>
 
           {reportReady && <section className="panel detail-panel">
-            <div className="panel-heading"><h2>Сведения</h2></div>
+            <div className="panel-heading"><h2>Выбранный объект</h2></div>
             <div className="detail-object">
               <div className="detail-icon">
                 {selected.directory ? <Folder size={21} /> : <File size={21} />}

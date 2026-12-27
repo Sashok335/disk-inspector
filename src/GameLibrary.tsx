@@ -31,6 +31,7 @@ export function GameLibrary({ onInspect, scanBusy, revision }: {
   const items = games.filter((game) => (source === "all" || game.launcher === source)
     && game.name.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => (gameBytes(b) ?? -1) - (gameBytes(a) ?? -1) || a.name.localeCompare(b.name));
+  const largest = items.reduce((maximum, game) => Math.max(maximum, gameBytes(game) ?? 0), 0);
 
   async function open(game: LibraryGame, launcher: boolean) {
     setActionError(null);
@@ -43,7 +44,7 @@ export function GameLibrary({ onInspect, scanBusy, revision }: {
     <main className="main tools-main">
       <div className="page-heading"><div><h1>Игровые библиотеки</h1><p>Установки из Steam и Epic Games</p></div></div>
       {(actionError || loaded?.error) && <p className="notice" role="status">{actionError || loaded?.error}</p>}
-      <section className="panel" aria-busy={busy}>
+      <section className="panel game-catalog" aria-busy={busy}>
         <div className="tool-toolbar">
           <label className="search tool-search"><Search size={16} aria-hidden="true" />
             <input type="search" aria-label="Найти игру" placeholder="Название игры" value={query} onChange={(event) => setQuery(event.target.value)} />
@@ -58,23 +59,28 @@ export function GameLibrary({ onInspect, scanBusy, revision }: {
         </div>
         {busy && <p className="tool-empty quiet" role="status">Читаю игровые библиотеки…</p>}
         {!busy && !items.length && <p className="tool-empty quiet">{query || source !== "all" ? "По этим фильтрам игр нет" : "Установки Steam и Epic Games не найдены"}</p>}
-        <ul className="tool-list">
+        <ul className="game-library" aria-label="Установленные игры">
           {items.map((game) => {
             const bytes = gameBytes(game);
-            return <li key={game.id} className="tool-row game-row">
-              <div className="tool-row-object"><Gamepad2 size={17} aria-hidden="true" />
-                <span><strong>{game.name}</strong><code>{game.path}</code><small>{launcherName[game.launcher]} · {driveLabel(game.path)}</small></span>
+            return <li key={game.id} className="game-row game-card">
+              <div className="game-card-meta">
+                <span className="game-glyph" aria-hidden="true"><Gamepad2 size={19} /></span>
+                <span>{launcherName[game.launcher]} · {driveLabel(game.path)}</span>
               </div>
-              <span className="tool-field"><strong>{bytes === null ? "—" : size(bytes)}</strong>
-                <small>{game.report ? game.report.estimated ? "Оценка скана" : "По отчёту" : bytes !== null ? "Данные лаунчера" : "Размер неизвестен"}</small></span>
-              <div className="game-actions">
-                <button type="button" className="button secondary" disabled={!game.report && scanBusy} onClick={() => onInspect(game)}>
-                  {game.report ? "К отчёту" : "Сканировать"}
-                </button>
-                <button type="button" className="icon-button" title="Открыть папку" aria-label={`Открыть папку ${game.name}`} onClick={() => void open(game, false)}><FolderOpen size={16} /></button>
-                <button type="button" className="icon-button" title={`Открыть ${launcherName[game.launcher]}`} aria-label={`Открыть ${launcherName[game.launcher]} для ${game.name}`}
-                  onClick={() => void open(game, true)}><ArrowUpRight size={16} /></button>
+              <div className="game-card-title"><h2>{game.name}</h2><code title={game.path}>{game.path}</code></div>
+              <div className="game-card-footer">
+                <span className="tool-field"><strong>{bytes === null ? "—" : size(bytes)}</strong>
+                  <small>{game.report ? game.report.estimated ? "Оценка скана" : "По отчёту" : bytes !== null ? "Данные лаунчера" : "Размер неизвестен"}</small></span>
+                <div className="game-actions">
+                  <button type="button" className="button secondary" disabled={!game.report && scanBusy} onClick={() => onInspect(game)}>
+                    {game.report ? "К отчёту" : "Сканировать"}
+                  </button>
+                  <button type="button" className="icon-button" title="Открыть папку" aria-label={`Открыть папку ${game.name}`} onClick={() => void open(game, false)}><FolderOpen size={16} /></button>
+                  <button type="button" className="icon-button" title={`Открыть ${launcherName[game.launcher]}`} aria-label={`Открыть ${launcherName[game.launcher]} для ${game.name}`}
+                    onClick={() => void open(game, true)}><ArrowUpRight size={16} /></button>
+                </div>
               </div>
+              {bytes !== null && largest > 0 && <span className="game-capacity" aria-hidden="true"><i style={{ width: `${bytes / largest * 100}%` }} /></span>}
             </li>;
           })}
         </ul>

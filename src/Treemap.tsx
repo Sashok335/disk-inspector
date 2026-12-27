@@ -50,26 +50,29 @@ export function Treemap({ items, selected, onOpen, totalBytes, empty }: {
         if (width < 2 || height < 2) return null;
         const info = classification(entry.rule);
         const Icon = entry.directory ? Folder : File;
+        const detailed = width >= 176 && height >= 120;
+        const scale = width >= 220 && height >= 150 ? "tile-large" : detailed ? "tile-medium" : "tile-small";
         return (
           <button
             type="button" key={entry.id}
-            className={entry.id === selected ? "map-tile selected" : "map-tile"}
+            className={`map-tile ${scale}${entry.id === selected ? " selected" : ""}`}
             style={{
               left: x0, top: y0, width, height,
               "--tile-color": info.color,
             } as CSSProperties}
             aria-label={`${entry.name} · ${size(entry.bytes)}`}
+            aria-pressed={entry.directory ? undefined : entry.id === selected}
             title={`${entry.name} · ${size(entry.bytes)}`}
             onClick={() => onOpen(entry)}
           >
-            {width > 54 && height > 34 && (
+            {width > 64 && height > 35 && (
               <span className="tile-label">
-                {width > 120 && height > 84 && <Icon size={16} aria-hidden="true" />}
+                {detailed && <span className="tile-symbol"><Icon size={17} aria-hidden="true" /></span>}
                 <strong>{entry.name}</strong>
-                {height > 56 && <span>{size(entry.bytes)}</span>}
+                {height > 54 && <span className="tile-volume">{size(entry.bytes)}</span>}
               </span>
             )}
-            {width > 144 && height > 108 && totalBytes > 0 && (
+            {(detailed || width >= 110 && height >= 88) && totalBytes > 0 && (
               <span className="tile-share" aria-hidden="true">{percentage.format(entry.bytes / totalBytes)}</span>
             )}
           </button>

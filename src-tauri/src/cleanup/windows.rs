@@ -64,6 +64,7 @@ struct FileIdentity {
 
 pub(super) struct Pending {
     pub token: String,
+    pub reported_bytes: u64,
     source: PathBuf,
     path: PathBuf,
     identity: FileIdentity,
@@ -169,6 +170,7 @@ impl Pending {
             Self {
                 token,
                 source,
+                reported_bytes: original.size,
                 path,
                 identity: original,
                 offered: Vec::new(),
@@ -182,13 +184,14 @@ impl Pending {
     }
 
     pub fn from_report(entry: &Entry) -> Result<(Self, Prepared), String> {
-        let (file, prepared) = Self::prepare(Path::new(&entry.path))?;
+        let (mut file, prepared) = Self::prepare(Path::new(&entry.path))?;
         if prepared.path != entry.path {
             return Err("Путь файла изменился. Обнови отчёт перед очисткой.".into());
         }
         if file.identity.size != entry.logical_bytes {
             return Err("Размер файла изменился. Обнови отчёт перед очисткой.".into());
         }
+        file.reported_bytes = entry.bytes;
         Ok((file, prepared))
     }
 

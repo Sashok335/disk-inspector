@@ -3,6 +3,8 @@
 mod apps;
 mod classify;
 mod cleanup;
+mod cleanup_state;
+mod games;
 mod model;
 mod platform;
 mod scan;
@@ -22,6 +24,7 @@ struct Engine {
     database: PathBuf,
     current: Mutex<Option<Arc<AtomicBool>>>,
     catalog: Mutex<apps::Catalog>,
+    games: Mutex<Vec<games::Game>>,
     measuring: Mutex<Option<Arc<AtomicBool>>>,
     uninstalling: AtomicBool,
     cleanup: Arc<cleanup::Cleanup>,
@@ -44,6 +47,48 @@ async fn list_drives() -> Result<Vec<Drive>, String> {
 async fn scan_history(engine: State<'_, Engine>) -> Result<Vec<Scan>, String> {
     let database = engine.database.clone();
     background(move || store::history(&database).map_err(|error| error.to_string())).await
+}
+
+#[tauri::command]
+async fn search_reports(engine: State<'_, Engine>, search: String, limit: u32) -> Result<Vec<model::SearchHit>, String> {
+    let database = engine.database.clone();
+    background(move || store::search_reports(&database, &search, limit).map_err(|error| error.to_string())).await
+}
+
+#[tauri::command]
+async fn protected_folders(engine: State<'_, Engine>) -> Result<Vec<String>, String> {
+    let database = engine.cleanup.database().to_owned();
+    background(move || {
+        let db = store::connect(&database).map_err(|error| error.to_string())?;
+        cleanup_state::protected(&db).map_err(|error| error.to_string())
+    }).await
+}
+
+#[tauri::command]
+async fn set_protected_folder(engine: State<'_, Engine>, path: String, enabled: bool) -> Result<Vec<String>, String> {
+    let database = engine.cleanup.database().to_owned();
+    background(move || cleanup_state::set_protected(&database, &path, enabled)).await
+}
+
+#[tauri::command]
+async fn cleanup_journal(engine: State<'_, Engine>, before: Option<i64>) -> Result<Vec<cleanup_state::JournalEntry>, String> {
+    let database = engine.cleanup.database().to_owned();
+    background(move || cleanup_state::journal(&database, before).map_err(|error| error.to_string())).await
+}
+
+#[tauri::command]
+async fn game_library(engine: State<'_, Engine>) -> Result<Vec<games::Game>, String> {
+    let database = engine.database.clone();
+    let games = background(move || games::discover(&database)).await?;
+    *engine.games.lock().map_err(|error| error.to_string())? = games.clone();
+    Ok(games)
+}
+
+#[tauri::command]
+async fn open_library_game(engine: State<'_, Engine>, id: String, launcher: bool) -> Result<(), String> {
+    let game = engine.games.lock().map_err(|error| error.to_string())?.iter()
+        .find(|game| game.id == id).cloned().ok_or("Обнови список игр и выбери игру снова.")?;
+    background(move || games::open(&game, launcher)).await
 }
 
 #[tauri::command]
@@ -378,19 +423,28 @@ fn main() {
             std::fs::create_dir_all(&directory)?;
             let database = directory.join("index.sqlite3");
             store::initialize(&database)?;
+            let cleanup_database = directory.join("cleanup.sqlite3");
+            cleanup_state::initialize(&cleanup_database)?;
             app.manage(Engine {
                 database,
                 current: Mutex::new(None),
                 catalog: Mutex::new(apps::Catalog::default()),
+                games: Mutex::new(Vec::new()),
                 measuring: Mutex::new(None),
                 uninstalling: AtomicBool::new(false),
-                cleanup: Arc::new(cleanup::Cleanup::default()),
+                cleanup: Arc::new(cleanup::Cleanup::new(cleanup_database)),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             list_drives,
             scan_history,
+            search_reports,
+            protected_folders,
+            set_protected_folder,
+            cleanup_journal,
+            game_library,
+            open_library_game,
             scan_folder,
             cancel_scan,
             scan_categories,

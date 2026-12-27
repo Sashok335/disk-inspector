@@ -1,5 +1,5 @@
 import { Monitor } from "lucide-react";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 
 const themes = [
   { id: "graphite", label: "Графит", description: "Тёмные тона, янтарный акцент" },
@@ -48,7 +48,7 @@ export function useAppearance() {
   return { theme, systemPalette, chooseTheme };
 }
 
-export function Appearance({ theme, systemPalette, chooseTheme }: ReturnType<typeof useAppearance>) {
+export function Appearance({ theme, systemPalette, chooseTheme, children }: ReturnType<typeof useAppearance> & { children?: ReactNode }) {
   return (
     <main className="main settings-main">
       <div className="page-heading"><h1>Настройки</h1></div>
@@ -74,6 +74,7 @@ export function Appearance({ theme, systemPalette, chooseTheme }: ReturnType<typ
           ))}
         </div>
       </fieldset>
+      {children}
     </main>
   );
 }

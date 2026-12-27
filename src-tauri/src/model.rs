@@ -34,6 +34,7 @@ pub struct Scan {
     pub skipped: u64,
     pub estimated_files: u64,
     pub duration_ms: u64,
+    pub free_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -79,4 +80,20 @@ pub struct EntryChange {
 pub struct Comparison {
     pub changes: Vec<EntryChange>,
     pub has_more: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub scan_id: i64,
+    pub entry: Entry,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedFolder {
+    pub scan_id: i64,
+    pub folder_id: i64,
+    pub bytes: u64,
+    pub estimated: bool,
 }

@@ -18,6 +18,7 @@ export type Scan = Omit<Progress, "currentPath"> & {
   logicalBytes: number;
   estimatedFiles: number;
   durationMs: number;
+  freeBytes?: number | null;
 };
 export type Entry = {
   id: number;
@@ -38,6 +39,13 @@ export type Comparison = { changes: EntryChange[]; hasMore: boolean };
 export type QueuedFile = { token: string; scanId: number; entry: Entry };
 export type Staged = { files: QueuedFile[]; alreadyQueued: number; skipped: number; firstError: string | null };
 export type BatchItem = { token: string; recycled: boolean; locked: boolean; error: string | null };
+export type SearchHit = { scanId: number; entry: Entry };
+export type LibraryGame = {
+  id: string; name: string; path: string; launcher: "steam" | "epic"; reportedBytes: number | null;
+  report: { scanId: number; folderId: number; bytes: number; estimated: boolean } | null;
+};
+export type JournalEntry = { id: number; createdAt: number; path: string; bytes: number;
+  status: "recycled" | "locked" | "protected" | "failed" | "pending"; detail: string | null };
 
 export const desktop = isTauri();
 export const reportSource = (scan: Scan) => scan.source ?? scan.root;
@@ -54,9 +62,27 @@ export function recentReport(history: Scan[], source: string) {
   const target = pathKey(source);
   return history.find((scan) => pathKey(reportSource(scan)) === target) ?? null;
 }
+
+export function protectedBy(path: string, folders: string[]) {
+  const key = pathKey(path);
+  return folders.find((folder) => {
+    const root = pathKey(folder);
+    return key === root || key.startsWith(root === "/" ? root : `${root}/`);
+  });
+}
+
+export function driveLabel(path: string) {
+  return /^[A-Z]:/i.exec(path)?.[0].toUpperCase() ?? (path.startsWith("\\\\") ? "Сетевой путь" : "—");
+}
 export const api = {
   drives: () => invoke<Drive[]>("list_drives"),
   history: () => invoke<Scan[]>("scan_history"),
+  search: (search: string, limit: number) => invoke<SearchHit[]>("search_reports", { search, limit }),
+  protected: () => invoke<string[]>("protected_folders"),
+  protect: (path: string, enabled: boolean) => invoke<string[]>("set_protected_folder", { path, enabled }),
+  journal: (before: number | null) => invoke<JournalEntry[]>("cleanup_journal", { before }),
+  games: () => invoke<LibraryGame[]>("game_library"),
+  openGame: (id: string, launcher: boolean) => invoke<void>("open_library_game", { id, launcher }),
   categories: (scanId: number) => invoke<CategoryTotal[]>("scan_categories", { scanId }),
   folder: (scanId: number, folderId: number, search: string, category: string | null, limit: number) =>
     invoke<FolderView>("folder_view", { scanId, folderId, search, category, limit }),
@@ -72,7 +98,7 @@ export const api = {
   },
   cancel: () => invoke("cancel_scan"),
   reveal: (scanId: number, entryId: number) => invoke("reveal_entry", { scanId, entryId }),
-  pickFolder: () => open({ directory: true, multiple: false, title: "Папка для сканирования" }),
+  pickFolder: (title = "Папка для сканирования") => open({ directory: true, multiple: false, title }),
 };
 
 const units = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
@@ -151,9 +177,12 @@ const dev = sample(6, root, "Development", 21.3, "dependencies");
 const archive = sample(7, root, "Архивы", 13.7, "archive");
 const cache = sample(8, root, "Временные файлы", 6.1, "cache");
 const videos = sample(30, users, "Видео", 34.8, "video");
+const installedGames = sample(20, games, "Установленные игры", 109.9, "steam");
+const exampleGame = sample(22, installedGames, "Baldur’s Gate 3", 92.4, "steam");
 const sampleEntries = [
   root, games, users, windows, programs, dev, archive, cache,
-  sample(20, games, "Установленные игры", 109.9, "steam"),
+  installedGames,
+  exampleGame,
   sample(21, games, "shadercache", 2.5, "cache"),
   videos,
   sample(31, users, "Документы", 24.7, "documents"),
@@ -206,9 +235,22 @@ export function demoFolderAt(path: string) {
 const demoChangeSizes: Record<number, number> = { 1: 9.5, 2: 8.6, 3: 2.4, 7: -1.5, 20: 8.6, 30: 2.4, 33: 2.4, 70: -1.5 };
 const exampleTime = Date.now();
 export const demoHistory: Scan[] = [
-  { ...demoScan, createdAt: exampleTime },
+  { ...demoScan, createdAt: exampleTime, freeBytes: demoDrive.free },
   { ...demoScan, id: -1, createdAt: exampleTime - 1000 * 60 * 60 * 24 * 5,
-    bytes: demoScan.bytes - 9.5 * gib, logicalBytes: demoScan.logicalBytes - 9.5 * gib },
+    bytes: demoScan.bytes - 9.5 * gib, logicalBytes: demoScan.logicalBytes - 9.5 * gib,
+    freeBytes: 199.4 * gib },
+];
+
+export function demoSearch(search: string, limit: number): SearchHit[] {
+  const query = search.trim().toLowerCase();
+  return sampleEntries.filter((entry) => entry.parentId !== null && entry.name.toLowerCase().includes(query))
+    .sort((a, b) => b.bytes - a.bytes).slice(0, limit + 1).map((entry) => ({ scanId: 0, entry }));
+}
+
+export const demoLibrary: LibraryGame[] = [
+  { id: "steam-demo", name: exampleGame.name, launcher: "steam", path: exampleGame.path, reportedBytes: exampleGame.bytes,
+    report: { scanId: 0, folderId: exampleGame.id, bytes: exampleGame.bytes, estimated: false } },
+  { id: "epic-demo", name: "Fortnite", launcher: "epic", path: "D:\\Epic Games\\Fortnite", reportedBytes: 71.2 * gib, report: null },
 ];
 
 function demoEarlier(entry: Entry): Entry | null {

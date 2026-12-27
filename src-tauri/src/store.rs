@@ -1,10 +1,10 @@
-use crate::model::{CategoryTotal, Comparison, Entry, EntryChange, FolderView, Scan};
+use crate::model::{CategoryTotal, Comparison, Entry, EntryChange, FolderView, IndexedFolder, Scan, SearchHit};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
 pub const HISTORY_LIMIT: usize = 8;
 const SCAN_COLUMNS: &str = "id, root_id, root, created_at, files, folders, bytes,
-    logical_bytes, skipped, estimated_files, duration_ms, source";
+    logical_bytes, skipped, estimated_files, duration_ms, source, free_bytes";
 const ENTRY_COLUMNS: &str = "id, parent_id, name, path, directory, bytes,
     logical_bytes, rule, estimated, shared";
 pub const CLEANUP_LIMIT: usize = 1000;
@@ -27,6 +27,7 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
             root_id INTEGER NOT NULL DEFAULT 0,
             root TEXT NOT NULL,
             source TEXT,
+            free_bytes INTEGER,
             created_at INTEGER NOT NULL,
             files INTEGER NOT NULL DEFAULT 0,
             folders INTEGER NOT NULL DEFAULT 0,
@@ -61,13 +62,14 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
             PRIMARY KEY (scan_id, category)
         );",
     )?;
-    let has_source: bool = schema.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('scans') WHERE name = 'source')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_source {
-        schema.execute_batch("ALTER TABLE scans ADD COLUMN source TEXT;")?;
+    for (column, declaration) in [("source", "source TEXT"), ("free_bytes", "free_bytes INTEGER")] {
+        let exists: bool = schema.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('scans') WHERE name = ?1)",
+            [column], |row| row.get(0),
+        )?;
+        if !exists {
+            schema.execute_batch(&format!("ALTER TABLE scans ADD COLUMN {declaration};"))?;
+        }
     }
     schema.commit()
 }
@@ -86,6 +88,7 @@ fn scan(row: &Row<'_>) -> rusqlite::Result<Scan> {
         skipped: row.get(8)?,
         estimated_files: row.get(9)?,
         duration_ms: row.get(10)?,
+        free_bytes: row.get(12)?,
     })
 }
 
@@ -115,6 +118,33 @@ pub fn history(path: &Path) -> rusqlite::Result<Vec<Scan>> {
     ))?;
     let rows = statement.query_map([], scan)?;
     rows.collect()
+}
+
+pub fn search_reports(database: &Path, search: &str, limit: u32) -> rusqlite::Result<Vec<SearchHit>> {
+    let search = search.trim().to_lowercase();
+    if search.chars().count() < 2 { return Ok(Vec::new()); }
+    let db = connect(database)?;
+    let scope = if cfg!(windows) { "lower(rtrim(coalesce(source, root), char(92) || '/'))" }
+        else { "rtrim(coalesce(source, root), '/')" };
+    let mut statement = db.prepare(&format!(
+        "WITH latest AS (SELECT max(id) FROM scans GROUP BY {scope}),
+        matching AS (
+            SELECT {ENTRY_COLUMNS}, scan_id, row_number() OVER (PARTITION BY path ORDER BY scan_id DESC) AS version
+            FROM entries WHERE scan_id IN (SELECT * FROM latest) AND parent_id IS NOT NULL
+                AND instr(name_key, ?1) > 0
+        )
+        SELECT {ENTRY_COLUMNS}, scan_id FROM matching WHERE version = 1 ORDER BY bytes DESC, path LIMIT ?2"
+    ))?;
+    let rows = statement.query_map(params![search, limit.clamp(1, 300) + 1], |row| Ok(SearchHit {
+        scan_id: row.get(10)?, entry: entry(row)?,
+    }))?;
+    rows.collect()
+}
+
+pub fn indexed_folder(query: &mut rusqlite::Statement<'_>, path: &str) -> rusqlite::Result<Option<IndexedFolder>> {
+    query.query_row([path], |row| Ok(IndexedFolder {
+        scan_id: row.get(0)?, folder_id: row.get(1)?, bytes: row.get(2)?, estimated: row.get(3)?,
+    })).optional()
 }
 
 pub fn categories(path: &Path, scan_id: i64) -> rusqlite::Result<Vec<CategoryTotal>> {

@@ -1,21 +1,22 @@
 use crate::model::Entry;
 use serde::Serialize;
+use std::path::PathBuf;
+
+#[cfg(windows)]
 use std::sync::Mutex;
 
 #[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
-use crate::store::CLEANUP_LIMIT;
+use crate::{cleanup_state, platform, store::{self, CLEANUP_LIMIT}};
 #[cfg(windows)]
 use std::collections::{HashMap, HashSet};
 
-#[derive(Default)]
 pub struct Cleanup {
+    database: PathBuf,
     #[cfg(windows)]
     state: Mutex<WindowsCleanup>,
-    #[cfg(not(windows))]
-    _unused: Mutex<()>,
 }
 
 #[cfg(windows)]
@@ -79,11 +80,52 @@ pub enum Outcome {
 }
 
 impl Cleanup {
+    pub fn new(database: PathBuf) -> Self {
+        Self { database, #[cfg(windows)] state: Mutex::default() }
+    }
+
+    pub fn database(&self) -> &std::path::Path {
+        &self.database
+    }
+
+    #[cfg(windows)]
+    fn check_protection(file: &windows::Pending, rules: &[String]) -> Result<(), String> {
+        let path = platform::display_path(file.path());
+        if let Some(folder) = cleanup_state::protected_by(&path, rules) {
+            return Err(format!("Папка защищена от очистки: {folder}"));
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn recycle_logged(&self, file: &mut windows::Pending, locker: Option<&str>) -> Result<Outcome, String> {
+        let mut db = store::connect(&self.database).map_err(|error| error.to_string())?;
+        let path = platform::display_path(file.path());
+        let id = cleanup_state::begin(&db, &path, file.reported_bytes).map_err(|error| error.to_string())?;
+        // Serialize the final protection check with rule changes across app instances.
+        let check = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let rules = cleanup_state::protected(&check).map_err(|error| error.to_string())?;
+        let protection = Self::check_protection(file, &rules);
+        let blocked = protection.is_err();
+        let result = protection.and_then(|_| file.recycle(locker));
+        let (status, detail) = match &result {
+            Ok(Outcome::Recycled) => ("recycled", None),
+            Ok(Outcome::Locked { .. }) => ("locked", Some("Файл используется программой.")),
+            Err(error) => (if blocked { "protected" } else { "failed" }, Some(error.as_str())),
+        };
+        // If recording fails after a move, the durable pending row reports an unknown result.
+        let _ = cleanup_state::finish(&check, id, status, detail).and_then(|_| check.commit());
+        result
+    }
+
     pub fn prepare(&self, entry: &Entry) -> Result<Prepared, String> {
         #[cfg(windows)]
         {
             let mut state = self.state.lock().map_err(|error| error.to_string())?;
             let (pending, prepared) = windows::Pending::from_report(entry)?;
+            let db = store::connect(&self.database).map_err(|error| error.to_string())?;
+            Self::check_protection(&pending, &cleanup_state::protected(&db).map_err(|error| error.to_string())?)?;
             state.pending = Some(pending);
             Ok(prepared)
         }
@@ -99,7 +141,7 @@ impl Cleanup {
         {
             let mut state = self.state.lock().map_err(|error| error.to_string())?;
             if let Some(file) = state.queue.get_mut(token) {
-                let result = file.recycle(locker)?;
+                let result = self.recycle_logged(file, locker)?;
                 if matches!(result, Outcome::Recycled) {
                     state.queue.remove(token);
                 }
@@ -109,7 +151,7 @@ impl Cleanup {
                 .as_mut()
                 .filter(|item| item.token == token)
                 .ok_or("Подтверждение устарело. Открой карточку файла снова.")?;
-            let result = pending.recycle(locker)?;
+            let result = self.recycle_logged(pending, locker)?;
             if matches!(result, Outcome::Recycled) {
                 state.pending = None;
             }
@@ -126,9 +168,10 @@ impl Cleanup {
         #[cfg(windows)]
         {
             let mut state = self.state.lock().map_err(|error| error.to_string())?;
-            state.queue.get_mut(token)
-                .ok_or("Файл уже отсутствует в очереди.")?
-                .inspect()
+            let file = state.queue.get_mut(token).ok_or("Файл уже отсутствует в очереди.")?;
+            let db = store::connect(&self.database).map_err(|error| error.to_string())?;
+            Self::check_protection(file, &cleanup_state::protected(&db).map_err(|error| error.to_string())?)?;
+            file.inspect()
         }
         #[cfg(not(windows))]
         {
@@ -141,9 +184,14 @@ impl Cleanup {
     pub fn stage(&self, scan_id: i64, entries: Vec<Entry>) -> Result<Staged, String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         let mut sources: HashSet<_> = state.queue.values().map(|pending| pending.path().to_owned()).collect();
+        let db = store::connect(&self.database).map_err(|error| error.to_string())?;
+        let rules = cleanup_state::protected(&db).map_err(|error| error.to_string())?;
         let mut staged = Staged::default();
         for entry in entries {
-            let result = windows::Pending::from_report(&entry);
+            let result = windows::Pending::from_report(&entry).and_then(|(file, prepared)| {
+                Self::check_protection(&file, &rules)?;
+                Ok((file, prepared))
+            });
             match result {
                 Ok((file, _)) if sources.contains(file.path()) => staged.already_queued += 1,
                 Ok((file, prepared)) if state.queue.len() < CLEANUP_LIMIT => {
@@ -185,7 +233,7 @@ impl Cleanup {
         for token in tokens.into_iter().filter(|token| seen.insert(token.clone())) {
             let mut item = BatchItem { token, recycled: false, locked: false, error: None };
             if let Some(file) = state.queue.get_mut(&item.token) {
-                match file.recycle(None) {
+                match self.recycle_logged(file, None) {
                     Ok(Outcome::Recycled) => {
                         state.queue.remove(&item.token);
                         item.recycled = true;

@@ -43,7 +43,9 @@ pub fn run(
     let children =
         fs::read_dir(&root).map_err(|error| format!("Не удалось прочитать папку: {error}"))?;
     let root_metadata = root.metadata()?;
-    let index_path = display_path(&database.canonicalize()?);
+    let index = database.canonicalize()?;
+    let index_path = display_path(&index);
+    let cleanup_path = display_path(&index.with_file_name("cleanup.sqlite3"));
     let root_text = display_path(&root);
     let source_text = display_path(&source);
     let root_name = root
@@ -137,13 +139,11 @@ pub fn run(
         let name = name.to_string_lossy();
         if matches!(
             name.as_ref(),
-            "index.sqlite3" | "index.sqlite3-wal" | "index.sqlite3-shm"
+            "index.sqlite3" | "index.sqlite3-wal" | "index.sqlite3-shm" | "cleanup.sqlite3" | "cleanup.sqlite3-wal" | "cleanup.sqlite3-shm"
         ) {
             let text = display_path(&path);
-            if text == index_path
-                || text.strip_suffix("-wal") == Some(&index_path)
-                || text.strip_suffix("-shm") == Some(&index_path)
-            {
+            let base = text.strip_suffix("-wal").or_else(|| text.strip_suffix("-shm")).unwrap_or(&text);
+            if base == index_path || base == cleanup_path {
                 continue;
             }
         }
@@ -237,9 +237,10 @@ pub fn run(
         )?;
     }
     let duration_ms = started.elapsed().as_millis() as u64;
+    let free_bytes = platform::free_space(Path::new(&root_text));
     transaction.execute(
         "UPDATE scans SET root_id = ?1, files = ?2, folders = ?3, bytes = ?4, logical_bytes = ?5,
-         skipped = ?6, estimated_files = ?7, duration_ms = ?8 WHERE id = ?9",
+         skipped = ?6, estimated_files = ?7, duration_ms = ?8, free_bytes = ?9 WHERE id = ?10",
         params![
             root_id,
             progress.files,
@@ -249,6 +250,7 @@ pub fn run(
             progress.skipped,
             estimated_files,
             duration_ms,
+            free_bytes,
             scan_id
         ],
     )?;
@@ -274,6 +276,7 @@ pub fn run(
         skipped: progress.skipped,
         estimated_files,
         duration_ms,
+        free_bytes,
     }))
 }
 
@@ -366,6 +369,11 @@ mod tests {
         assert!(store::cleanup_files(&database, after.id, after.root_id).is_err());
         let other = scan(&second);
         assert!(store::compare(&database, after.id, other.id, None, 10).is_err());
+        let hits = store::search_reports(&database, ".BIN", 10).unwrap();
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().any(|hit| hit.scan_id == other.id && hit.entry.name == "stable.bin"));
+        assert!(hits.iter().any(|hit| hit.scan_id == after.id && hit.entry.name == "grow.bin"));
+        assert!(!hits.iter().any(|hit| hit.entry.name == "gone.bin"));
         fs::remove_dir_all(base).unwrap();
     }
 }

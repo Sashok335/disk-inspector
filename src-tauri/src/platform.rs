@@ -35,7 +35,7 @@ fn drive(path: String, label: String) -> Option<Drive> {
 
 #[cfg(windows)]
 pub fn drives() -> Vec<Drive> {
-    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
     let mask = unsafe { GetLogicalDrives() };
     (0..26)
         .filter(|&bit| mask & (1 << bit) != 0)
@@ -46,17 +46,33 @@ pub fn drives() -> Vec<Drive> {
             if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3) {
                 return None;
             }
-            let mut free = 0;
-            let mut total = 0;
-            let known = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) != 0 };
+            let path = format!("{}:\\", letter as char);
+            let space = windows_space(Path::new(&path));
             Some(Drive {
-                path: format!("{}:\\", letter as char),
+                path,
                 label: format!("Локальный диск {}", letter as char),
-                total: known.then_some(total),
-                free: known.then_some(free),
+                total: space.map(|(total, _)| total),
+                free: space.map(|(_, free)| free),
             })
         })
         .collect()
+}
+
+#[cfg(windows)]
+fn windows_space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut total) = (0, 0);
+    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) } != 0)
+        .then_some((total, free))
+}
+
+pub fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    return windows_space(path).map(|(_, free)| free);
+    #[cfg(not(windows))]
+    return fs2::available_space(path).ok();
 }
 
 #[cfg(not(windows))]

@@ -79,6 +79,11 @@ export function ScanComparison({ history, activeScan, onOpen, identify }: {
           <div className="metric"><div><span>Стало учтено</span><strong>{size(newer.bytes)}</strong></div></div>
           <div className="metric"><div><span>Изменение всего отчёта</span><strong className={deltaColor(delta)}>{deltaLabel(delta)}</strong></div></div>
         </div>
+        {older.freeBytes != null && newer.freeBytes != null && <div className="comparison-free">
+          <span>Свободное место на диске</span>
+          <span>{size(older.freeBytes)} → {size(newer.freeBytes)}</span>
+          <strong className={deltaColor(older.freeBytes - newer.freeBytes)}>{deltaLabel(newer.freeBytes - older.freeBytes)}</strong>
+        </div>}
         {partial && <div className="notice" role="note"><Info size={16} /><span>В отчётах есть пропуски или оценки. Часть различий может быть связана с доступом и способом подсчёта.</span></div>}
         <section className="panel comparison-list" aria-busy={!result} aria-label="Изменения по папкам и файлам">
           <div className="panel-heading"><h2>Изменения по размеру</h2></div>

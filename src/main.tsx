@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, Box, ChevronRight, Clock3, File,
-  Folder, FolderOpen, Gauge, GitCompareArrows, HardDrive, Info, LayoutGrid, ListPlus, RefreshCw, ScanLine, Search,
+  Folder, FolderOpen, Gamepad2, Gauge, GitCompareArrows, HardDrive, Info, LayoutGrid, ListPlus, RefreshCw, ScanLine, Search,
   Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
 import {
@@ -10,6 +10,7 @@ import {
 import {
   api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoFolderAt, demoHistory, demoReportFolder, demoScan,
   desktop, pathKey, recentReport, reportSource, scanDate, size, type CategoryTotal, type Drive, type Entry, type FolderView,
+  type JournalEntry, type LibraryGame,
   type Progress, type Scan,
 } from "./data";
 import { Treemap } from "./Treemap";
@@ -18,6 +19,10 @@ import { Applications } from "./Applications";
 import { FileCleanup } from "./FileCleanup";
 import { ScanComparison } from "./ScanComparison";
 import { CleanupQueue, useCleanupQueue } from "./CleanupQueue";
+import { CleanupJournal } from "./CleanupJournal";
+import { GameLibrary } from "./GameLibrary";
+import { GlobalSearch } from "./GlobalSearch";
+import { ProtectionSettings, useProtection } from "./Protection";
 import {
   appApi, evidenceLabel, findOwner, ownerIndex, roleLabel, type InstalledApp,
 } from "./applications-data";
@@ -28,7 +33,7 @@ const initialLimit = 120;
 const pageLimit = 600;
 const historyLimit = 8;
 const demoRoot = demoFolder(demoScan.rootId, "", null, initialLimit);
-type Tab = "disk" | "apps" | "comparison" | "cleanup" | "settings";
+type Tab = "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -72,8 +77,14 @@ function App() {
   const [notice, setNotice] = useState<Notice>(null);
   const [cleanupTarget, setCleanupTarget] = useState<{ entry: Entry; scanId: number; owner?: string; queueToken?: string } | null>(null);
   const [recycled, setRecycled] = useState<Set<string>>(() => new Set());
+  const protection = useProtection();
+  const [demoJournal, setDemoJournal] = useState<JournalEntry[]>([]);
+  const journalId = useRef(0);
   const queue = useCleanupQueue(setNotice, (files) => {
     setRecycled((items) => new Set([...items, ...files.map(({ scanId, entry }) => `${scanId}:${entry.id}`)]));
+  }, protection.matches, (entries) => {
+    const newEntries = entries.map((entry) => ({ ...entry, id: ++journalId.current })).reverse();
+    setDemoJournal((previous) => [...newEntries, ...previous]);
   });
   const [tab, setTab] = useState<Tab>("disk");
   const currentTab = useRef<Tab>("disk");
@@ -100,6 +111,7 @@ function App() {
   const owner = !demo || !desktop ? findOwner(ownership, selected.path) : undefined;
   const selectedRecycled = recycled.has(`${scan.id}:${selected.id}`);
   const selectedQueued = queue.files.some(({ entry }) => entry.path === selected.path);
+  const selectedProtection = protection.matches(selected.path);
 
   function showScan(next: Scan | null, path = next ? reportSource(next) : "", followLatest = false) {
     target.current = { path, followLatest };
@@ -300,6 +312,18 @@ function App() {
     navigate("disk");
   }
 
+  function inspectGame(game: LibraryGame) {
+    const report = (desktop ? history : demoHistory).find(({ id }) => id === game.report?.scanId);
+    if (game.report && report) {
+      showScan(report);
+      enter(game.report.folderId);
+      navigate("disk");
+    } else if (!scanInFlight.current) {
+      navigate("disk");
+      void startScan(game.path);
+    }
+  }
+
   async function openWindowsSettings() {
     if (!desktop) {
       setNotice({ text: "В Windows эта кнопка откроет страницу установленных приложений." });
@@ -418,11 +442,17 @@ function App() {
               <button type="button" aria-current={tab === "comparison" ? "page" : undefined} onClick={() => navigate("comparison")}>
                 <GitCompareArrows size={17} /> Сравнение
               </button>
-              <button type="button" aria-current={tab === "cleanup" ? "page" : undefined} onClick={() => navigate("cleanup")}>
+              <button type="button" aria-current={tab === "cleanup" || tab === "journal" ? "page" : undefined} onClick={() => navigate("cleanup")}>
                 <Trash2 size={17} /> Очистка{queue.files.length > 0 && <span className="nav-count">{count(queue.files.length)}</span>}
               </button>
               <button type="button" aria-current={tab === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>
                 <Settings size={17} /> Настройки
+              </button>
+              <button type="button" aria-current={tab === "search" ? "page" : undefined} onClick={() => navigate("search")}>
+                <Search size={17} /> Поиск
+              </button>
+              <button type="button" aria-current={tab === "games" ? "page" : undefined} onClick={() => navigate("games")}>
+                <Gamepad2 size={17} /> Игры
               </button>
             </nav>
             {tab === "disk" && <>
@@ -465,14 +495,20 @@ function App() {
         </aside>
 
         {tab === "settings" ? (
-          <Appearance {...appearance} />
+          <Appearance {...appearance}><ProtectionSettings protection={protection} disabled={queue.busy} /></Appearance>
+        ) : tab === "search" ? (
+          <GlobalSearch history={desktop ? history : demoHistory} onOpen={openComparedEntry} />
+        ) : tab === "games" ? (
+          <GameLibrary onInspect={inspectGame} scanBusy={busy || loadingStorage} revision={history[0]?.id} />
         ) : tab === "comparison" ? (
           <ScanComparison activeScan={scan} history={desktop ? history : demoHistory}
             onOpen={openComparedEntry} identify={(path) => findOwner(ownership, path)?.app.name} />
         ) : tab === "cleanup" ? (
-          <CleanupQueue queue={queue} notice={noticePanel} identify={(path) => findOwner(ownership, path)?.app.name}
-            onBrowse={() => navigate("disk")}
+          <CleanupQueue queue={queue} notice={noticePanel} identify={(path) => findOwner(ownership, path)?.app.name} protectedBy={protection.matches}
+            onBrowse={() => navigate("disk")} onJournal={() => navigate("journal")}
             onResolve={({ scanId, entry, token }) => setCleanupTarget({ entry, scanId, queueToken: token, owner: findOwner(ownership, entry.path)?.app.name })} />
+        ) : tab === "journal" ? (
+          <CleanupJournal onBack={() => navigate("cleanup")} onCompare={() => navigate("comparison")} demoEntries={demoJournal} revision={queue.busy} />
         ) : tab === "apps" ? (
           <Applications state={application} selectedId={appId} onSelect={setAppId} notice={noticePanel}
             onInspect={(app, index) => void inspectApp(app, index)}
@@ -663,15 +699,24 @@ function App() {
               <FolderOpen size={16} /> {isWindows ? "Показать в Проводнике" : "Показать в файловом менеджере"}
               <ArrowUpRight size={14} />
             </button>
+            {selectedProtection ? <div className="file-protected" title={selectedProtection}><ShieldCheck size={16} />
+              <button type="button" className="text-button" onClick={() => navigate("settings")}>Защищено от очистки</button></div>
+            : selected.directory && (!desktop || !demo) && <button type="button" className="button secondary cleanup-trigger"
+              disabled={queue.busy || protection.busy} onClick={() => {
+                void protection.change(selected.path, true).then((ok) => {
+                  if (ok) setNotice({ text: `Папка защищена · ${selected.path}` });
+                  else navigate("settings");
+                });
+              }}><ShieldCheck size={16} /> Защитить папку</button>}
             {(!desktop || isWindows && !demo) && selected.parentId !== null
-                && !["windows", "system-file", "recycle", "cloud"].includes(selected.rule) && (
+                && !selectedProtection && !["windows", "system-file", "recycle", "cloud"].includes(selected.rule) && (
               <button type="button" className="button secondary cleanup-trigger"
                 disabled={!reportReady || selectedRecycled || queue.busy || selectedQueued}
                 onClick={() => void queue.stage(scan.id, selected)}>
                 <ListPlus size={16} /> {selectedQueued ? "Уже в очереди" : "В очередь очистки"}
               </button>
             )}
-            {desktop && isWindows && !demo && !selected.directory
+            {desktop && isWindows && !demo && !selected.directory && !selectedProtection
                 && !["windows", "system-file", "recycle", "cloud"].includes(selected.rule) && (
               <button type="button" className="button danger-quiet cleanup-trigger" disabled={selectedRecycled || !reportReady || queue.busy}
                 onClick={() => setCleanupTarget({ entry: selected, scanId: scan.id, owner: owner?.app.name })}>

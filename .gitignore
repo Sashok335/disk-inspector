@@ -3,3 +3,5 @@ dist/
 src-tauri/target/
 *.sqlite3*
 .DS_Store
+
+src-tauri/gen/schemas/

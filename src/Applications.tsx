@@ -39,8 +39,31 @@ function AppSizeValue({ app, measurement }: { app: InstalledApp; measurement?: A
     <small>{measurement?.partial ? "Часть папок недоступна" : "Размер неизвестен"}</small></span>;
 }
 
-function UninstallDialog({ app, onDismiss, onConfirm }: {
+function LocationBreakdown({ app, measurement }: { app: InstalledApp; measurement?: AppSize }) {
+  if (!app.locations.length) return null;
+  const groupedRoles = [["install", "Установка"], ["data", "Данные и настройки"], ["cache", "Кэш и локальные данные"]] as const;
+  return <dl className="app-breakdown" aria-label="Размеры связанных папок">
+    {groupedRoles.map(([role, label]) => {
+      const locations = app.locations.filter((location) => location.role === role);
+      if (!locations.length) return null;
+      const own = locations.filter((location) => !location.shared);
+      const sizes = own.map((location) => measurement?.locations.find((item) => item.path === location.path));
+      const known = sizes.filter((item) => item?.bytes != null);
+      const partial = sizes.some((item) => item?.partial);
+      const shared = locations.length - own.length;
+      return <div key={role}>
+        <dt>{label}{shared > 0 && <small>{shared === 1 ? "1 общая папка" : `Общих папок ${count(shared)}`}</small>}</dt>
+        <dd>{known.length ? <>{size(known.reduce((sum, item) => sum + (item?.bytes ?? 0), 0))}
+          {(partial || known.length < own.length) && <small>Частичный замер</small>}</>
+          : partial ? "Недоступно" : own.length ? "Без замера" : "Общие данные"}</dd>
+      </div>;
+    })}
+  </dl>;
+}
+
+function UninstallDialog({ app, measurement, onDismiss, onConfirm }: {
   app: InstalledApp;
+  measurement?: AppSize;
   onDismiss: () => void;
   onConfirm: () => void;
 }) {
@@ -68,6 +91,8 @@ function UninstallDialog({ app, onDismiss, onConfirm }: {
       <p id="uninstall-description">{app.source === "store"
         ? "Windows удалит пакет из твоей учётной записи. Вместе с ним могут удалиться локальные данные приложения."
         : "Запустится штатный деинсталлятор программы. Какие настройки и данные сохранятся, зависит от деинсталлятора."}</p>
+      <div className="uninstall-size"><AppSizeValue app={app} measurement={measurement} />
+        <LocationBreakdown app={app} measurement={measurement} /></div>
       <div className="dialog-actions">
         <button type="button" className="button secondary" onClick={onDismiss} autoFocus>Отмена</button>
         <button type="button" className="button danger" onClick={onConfirm}><Trash2 size={15} /> Удалить приложение</button>
@@ -96,7 +121,6 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
   const chosen = apps.find((item) => item.id === selectedId) ?? apps[0];
   const measured = catalog.apps.map((app) => measurements[app.id]).filter((item) => item?.bytes != null);
   const known = measured.reduce((total, item) => total + (item.bytes ?? 0), 0);
-  const hasMeasurable = catalog.apps.some((app) => app.locations.some((item) => !item.shared));
 
   function action(app: InstalledApp) {
     onSelect(app.id);
@@ -235,6 +259,7 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
               {chosen.locations.some((item) => !item.shared) && <button type="button" className="text-button"
                 disabled={disabled} onClick={() => void state.measure(chosen.id)}>Измерить</button>}
             </div>
+            <LocationBreakdown app={chosen} measurement={measurements[chosen.id]} />
             <div className="app-inspector-action">{appAction(chosen, true)}</div>
           </> : <p className="app-info-text">Выбери программу в списке.</p>}
         </section>
@@ -248,9 +273,12 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
               return (
                 <div className="location" key={location.path}>
                   <div className="location-title"><Folder size={16} /><strong>{roleLabel[location.role]}</strong>
-                    {measurement?.bytes != null && <small>{size(measurement.bytes)}</small>}</div>
+                    <small>{location.shared ? "Общая" : measurement?.bytes != null ? size(measurement.bytes)
+                      : measurement?.partial ? "Недоступна" : "Без замера"}</small></div>
                   <p className="location-path" title={location.path}>{location.path}</p>
-                  <p className="location-evidence">{location.shared ? "Общая папка нескольких программ" : evidenceLabel[location.evidence]}</p>
+                  <p className="location-evidence">{location.shared ? "Общая папка нескольких программ" : [
+                    evidenceLabel[location.evidence], measurement?.partial && measurement.bytes != null ? "Частичный замер" : null,
+                  ].filter(Boolean).join(" · ")}</p>
                   <div className="location-actions">
                     <button className="text-button" type="button" onClick={() => onInspect(chosen, index)}>Файлы <ArrowUpRight size={13} /></button>
                     <button className="icon-button" type="button" aria-label={`${revealLabel}: ${location.path}`}
@@ -263,7 +291,7 @@ export function Applications({ state, selectedId, onSelect, notice, onInspect, o
         </section>
         <div className="apps-size-note"><Info size={15} /><p>Замер показывает объём известных папок. Сколько места освободится, зависит от деинсталлятора.</p></div>
       </Inspector>
-      {confirm && <UninstallDialog app={confirm} onDismiss={() => setConfirm(null)} onConfirm={() => {
+      {confirm && <UninstallDialog app={confirm} measurement={measurements[confirm.id]} onDismiss={() => setConfirm(null)} onConfirm={() => {
         setConfirm(null);
         void state.uninstall(confirm);
       }} />}

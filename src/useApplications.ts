@@ -5,7 +5,11 @@ import {
 } from "./applications-data";
 import { desktop } from "./data";
 
-export type Notice = { text: string; error?: boolean } | null;
+export type Notice = {
+  text: string;
+  error?: boolean;
+  action?: { kind: "queue" } | { kind: "rescan"; path: string };
+} | null;
 
 export function useApplications(notify: (notice: Notice) => void) {
   const [catalog, setCatalog] = useState<Catalog>(desktop ? { apps: [], warning: null } : demoApps);

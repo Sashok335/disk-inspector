@@ -18,7 +18,7 @@ function deltaColor(bytes: number) {
 export function ScanComparison({ history, activeScan, onOpen, identify }: {
   history: Scan[];
   activeScan: Scan;
-  onOpen: (report: Scan, entry: Entry) => void;
+  onOpen: (report: Scan, entry: Entry, opener: HTMLElement) => void;
   identify: (path: string) => string | undefined;
 }) {
   const reports = history.filter((report) => history.some((earlier) => earlier.root === report.root && earlier.id < report.id));
@@ -61,7 +61,7 @@ export function ScanComparison({ history, activeScan, onOpen, identify }: {
 
   return (
     <main className="main tools-main">
-      <div className="page-heading"><div><h1>Сравнение сканов</h1><p>Что изменилось на диске между двумя отчётами</p></div></div>
+      <div className="page-heading"><div><h1 tabIndex={-1}>Сравнение сканов</h1><p>Что изменилось на диске между двумя отчётами</p></div></div>
       {!newer || !older ? (
         <div className="panel tool-empty"><p>Нужны два сканирования одного диска или папки.</p>
           <p>Оба отчёта должны быть доступны в истории.</p></div>
@@ -108,7 +108,7 @@ export function ScanComparison({ history, activeScan, onOpen, identify }: {
                   const Icon = entry.directory ? Folder : File;
                   return <tr key={`${report.id}:${entry.id}`}>
                     <td><button className="item-name comparison-name" type="button" title={entry.path}
-                      onClick={() => entry.directory ? changeFolder([...trail, entry]) : onOpen(report, entry)}>
+                      onClick={(event) => entry.directory ? changeFolder([...trail, entry]) : onOpen(report, entry, event.currentTarget)}>
                       <Icon size={16} aria-hidden="true" /><span><strong>{entry.name}</strong>
                         {(owner || !before || !after) && <small>{[owner, !before ? "Добавлено" : !after ? "Нет в новом отчёте" : null].filter(Boolean).join(" · ")}</small>}</span>
                     </button></td>
@@ -116,7 +116,8 @@ export function ScanComparison({ history, activeScan, onOpen, identify }: {
                     <td className="numeric">{after ? size(after.bytes) : "—"}</td>
                     <td className={`numeric ${deltaColor(change)}`}>{deltaLabel(change)}</td>
                     <td className="open-column"><button className="icon-button" type="button"
-                      aria-label={`Открыть в отчёте ${entry.name}`} title="Открыть в отчёте" onClick={() => onOpen(report, entry)}>
+                      aria-label={`Открыть в отчёте ${entry.name}`} title="Открыть в отчёте"
+                      onClick={(event) => onOpen(report, entry, event.currentTarget)}>
                       <ArrowUpRight size={16} /></button></td>
                   </tr>;
                 })}

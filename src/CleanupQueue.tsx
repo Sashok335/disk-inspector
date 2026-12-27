@@ -1,14 +1,17 @@
-import { Clock3, FolderOpen, ListPlus, LockKeyhole, Trash2, X } from "lucide-react";
+import { ArrowDown, Clock3, FolderOpen, ListPlus, LockKeyhole, ScanLine, Trash2, X } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
-import { api, classification, count, demoStage, desktop, size, type BatchItem, type Entry, type JournalEntry, type QueuedFile } from "./data";
+import { api, classification, count, demoStage, desktop, pathKey, size, type BatchItem, type Entry, type JournalEntry, type QueuedFile } from "./data";
 import type { Notice } from "./useApplications";
 
 const pageSize = 100;
+type QueueEntry = QueuedFile & { source: string };
+type CleanupResult = { moved: number; bytes: number; remaining: number; sources: string[]; demo: boolean };
 
 export function useCleanupQueue(notify: (notice: Notice) => void, onRecycled: (files: QueuedFile[]) => void,
   protectedBy: (path: string) => string | undefined, logDemo: (entries: Omit<JournalEntry, "id">[]) => void) {
-  const [files, setFiles] = useState<QueuedFile[]>([]);
+  const [files, setFiles] = useState<QueueEntry[]>([]);
   const [failures, setFailures] = useState<Record<string, BatchItem>>({});
+  const [result, setResult] = useState<CleanupResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const pending = useRef(false);
@@ -23,7 +26,7 @@ export function useCleanupQueue(notify: (notice: Notice) => void, onRecycled: (f
     finally { pending.current = false; setBusy(false); setProgress(null); }
   }
 
-  function stage(scanId: number, entry: Entry) {
+  function stage(scanId: number, entry: Entry, source: string) {
     return run(async () => {
       const staged = scanId <= 0 ? demoStage(entry, scanId, files) : await api.stage(scanId, entry.id);
       if (scanId <= 0) {
@@ -34,14 +37,15 @@ export function useCleanupQueue(notify: (notice: Notice) => void, onRecycled: (f
           staged.files = allowed;
         }
       }
-      setFiles((previous) => [...previous, ...staged.files]);
+      setFiles((previous) => [...previous, ...staged.files.map((file) => ({ ...file, source }))]);
       const summary = [
         staged.files.length ? `Добавлено файлов: ${count(staged.files.length)}.` : "",
         staged.alreadyQueued ? `Уже в списке: ${count(staged.alreadyQueued)}.` : "",
         staged.skipped ? `Пропущено: ${count(staged.skipped)}.` : "",
         staged.firstError ?? "",
       ].filter(Boolean).join(" ");
-      notify({ text: summary || "Подходящих файлов нет.", error: !!staged.firstError && !staged.files.length });
+      notify({ text: summary || "Подходящих файлов нет.", error: !!staged.firstError && !staged.files.length,
+        action: staged.files.length > 0 || staged.alreadyQueued > 0 ? { kind: "queue" } : undefined });
     });
   }
 
@@ -60,6 +64,7 @@ export function useCleanupQueue(notify: (notice: Notice) => void, onRecycled: (f
 
   function recycle() {
     return run(async () => {
+      setResult(null);
       const tokens = files.map(({ token }) => token);
       const demo = files.every(({ scanId }) => scanId <= 0);
       const total = tokens.length;
@@ -73,19 +78,20 @@ export function useCleanupQueue(notify: (notice: Notice) => void, onRecycled: (f
         bytes: files[index].entry.bytes, status: item.recycled ? "recycled" : "protected", detail: item.error })));
       const moved = new Set(result.filter((item) => item.recycled).map(({ token }) => token));
       forget(moved);
-      onRecycled(files.filter(({ token }) => moved.has(token)));
+      const movedFiles = files.filter(({ token }) => moved.has(token));
+      onRecycled(movedFiles);
       const failed = result.filter((item) => !item.recycled);
       setFailures(Object.fromEntries(failed.map((item) => [item.token, item])));
-      notify({ text: demo ? `Демо очистки. Отмечено файлов: ${count(moved.size)}.`
-        : `В Корзину Windows перемещено: ${count(moved.size)}.${failed.length ? ` Осталось в списке: ${count(failed.length)}.` : ""}`,
-        error: failed.length > 0 && moved.size === 0 });
+      setResult({ moved: movedFiles.length, bytes: movedFiles.reduce((sum, { entry }) => sum + entry.bytes, 0),
+        remaining: failed.length, demo,
+        sources: [...new Map(movedFiles.map(({ source }) => [pathKey(source), source])).values()] });
     });
   }
 
-  return { files, failures, busy, progress, stage, unstage, recycle };
+  return { files, failures, result, busy, progress, stage, unstage, recycle };
 }
 
-export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, onResolve, onJournal }: {
+export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, onResolve, onJournal, scanBusy, onRescan }: {
   queue: ReturnType<typeof useCleanupQueue>;
   notice: ReactNode;
   identify: (path: string) => string | undefined;
@@ -93,11 +99,18 @@ export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, o
   onBrowse: () => void;
   onResolve: (file: QueuedFile) => void;
   onJournal: () => void;
+  scanBusy: boolean;
+  onRescan: (path: string) => void;
 }) {
-  const { files, busy, progress, failures } = queue;
+  const { files, busy, progress, failures, result } = queue;
   const [limit, setLimit] = useState(pageSize);
+  const [rescanPath, setRescanPath] = useState("");
   const confirm = useRef<HTMLDialogElement>(null);
+  const firstFailure = useRef<HTMLLIElement>(null);
   const bytes = files.reduce((total, { entry }) => total + entry.bytes, 0);
+  const failed = files.filter(({ token }) => failures[token]);
+  const orderedFiles = failed.length ? [...failed, ...files.filter(({ token }) => !failures[token])] : files;
+  const rescanSource = result?.sources.includes(rescanPath) ? rescanPath : result?.sources[0];
   return (
     <main className="main tools-main" aria-busy={busy}>
       <div className="page-heading app-page-heading"><div><h1>Очередь очистки</h1><p>Проверь файлы перед перемещением в Корзину Windows</p></div>
@@ -105,8 +118,31 @@ export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, o
       {notice}
       {progress && <div className="scan-progress" role="status"><span className="scan-spinner" aria-hidden="true" />
         <span>Проверено {count(progress.done)} из {count(progress.total)}</span></div>}
+      {result && <section className="panel cleanup-result" aria-labelledby="cleanup-result-heading">
+        <div className="panel-heading"><h2 id="cleanup-result-heading">{result.demo ? "Итог демо-очистки" : "Итог очистки"}</h2></div>
+        <div className="cleanup-result-content" role="status">
+          <dl><div><dt>{result.demo ? "Отмечено в демо" : "Перемещено в Корзину"}</dt><dd>{count(result.moved)}</dd></div>
+            <div><dt>Объём по отчётам</dt><dd>{size(result.bytes)}</dd></div>
+            <div><dt>Осталось после прохода</dt><dd>{count(result.remaining)}</dd></div></dl>
+          {result.moved > 0 && !result.demo && <p>Место освободится после очистки Корзины Windows. Пересканируй исходный путь, чтобы обновить отчёт.</p>}
+        </div>
+        <div className="cleanup-result-actions">
+          {failed.length > 0 && <button type="button" className="button secondary" onClick={() => firstFailure.current?.focus()}>
+            <ArrowDown size={16} /> К оставшимся файлам
+          </button>}
+          {!result.demo && result.sources.length > 1 && <label className="sort-select">
+            <span className="sr-only">Путь для повторного сканирования</span>
+            <select value={rescanSource} onChange={(event) => setRescanPath(event.target.value)}>
+              {result.sources.map((path) => <option key={path} value={path}>{path}</option>)}
+            </select>
+          </label>}
+          {rescanSource && !result.demo && <button type="button" className="button secondary" title={rescanSource}
+            disabled={scanBusy} onClick={() => onRescan(rescanSource)}><ScanLine size={16} /> Пересканировать</button>}
+          <button type="button" className="button secondary" onClick={onJournal}><Clock3 size={16} /> Открыть журнал</button>
+        </div>
+      </section>}
       {!files.length ? <div className="panel tool-empty"><p>Список пока пуст</p>
-        <p>Открой файл или папку в отчёте и нажми «В очередь очистки».</p>
+        <p>Выбери файл или папку в отчёте, чтобы добавить файлы в очередь.</p>
         <button type="button" className="button secondary" onClick={onBrowse}><FolderOpen size={16} /> К отчёту</button>
       </div> : <>
         <div className="panel queue-summary">
@@ -121,13 +157,15 @@ export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, o
         <section className="panel queue-list" aria-label="Файлы в очереди">
           <div className="panel-heading"><h2>Файлы на проверку</h2></div>
           <ul>
-            {files.slice(0, limit).map((file) => {
+            {orderedFiles.slice(0, limit).map((file) => {
               const { entry, token } = file;
               const failure = failures[token];
               const rule = classification(entry.rule);
               const owner = identify(entry.path);
               const protectedFolder = protectedBy(entry.path);
-              return <li key={token} className="queue-row">
+              const isFirstFailure = token === failed[0]?.token;
+              return <li key={token} className="queue-row" ref={isFirstFailure ? firstFailure : undefined}
+                tabIndex={isFirstFailure ? -1 : undefined}>
                 <div className="queue-file">
                   <strong>{entry.name}</strong><code>{entry.path}</code>
                   <small title={rule.detail}>{[owner, rule.label, rule.detail].filter(Boolean).join(" · ")}</small>

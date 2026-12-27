@@ -19,3 +19,24 @@ export function Inspector({ label, className = "", children }: {
 
   return <aside ref={ref} className={className ? `inspector ${className}` : "inspector"} aria-label={label}>{children}</aside>;
 }
+
+export function ObjectDrawer({ open, onClose, children }: {
+  open: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!dialog || !open) return;
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    return () => { if (dialog.open) dialog.close(); };
+  }, [open]);
+
+  return <dialog ref={ref} className="object-drawer" aria-labelledby="selected-object-heading"
+    onCancel={(event) => { event.preventDefault(); onClose(); }}>
+    {children}
+  </dialog>;
+}

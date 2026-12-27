@@ -5,6 +5,10 @@ const themes = [
   { id: "graphite", label: "Графит", description: "Тёмные тона, янтарный акцент" },
   { id: "midnight", label: "Полночь", description: "Холодные тона, голубой акцент" },
   { id: "paper", label: "Бумага", description: "Светлый фон, медный акцент" },
+  { id: "jade", label: "Нефрит", description: "Глубокий зелёный, диагональная фактура" },
+  { id: "dusk", label: "Сумерки", description: "Сливовый фон, лавандовый акцент и точки" },
+  { id: "blueprint", label: "Чертёж", description: "Светлая сталь, синий акцент и двойная сетка" },
+  { id: "clay", label: "Терракота", description: "Тёплый светлый фон, глиняный акцент и штриховка" },
   { id: "system", label: "Как в системе", description: "Следует за светлым и тёмным режимом" },
 ] as const;
 
@@ -12,6 +16,7 @@ type Theme = typeof themes[number]["id"];
 type Palette = Exclude<Theme, "system">;
 
 const storageKey = "disk-inspector.theme";
+const effectsKey = "disk-inspector.effects";
 const darkMode = window.matchMedia("(prefers-color-scheme: dark)");
 
 function savedTheme(): Theme {
@@ -23,8 +28,14 @@ function savedTheme(): Theme {
   }
 }
 
+function savedEffects() {
+  try { return localStorage.getItem(effectsKey) !== "off"; }
+  catch { return true; }
+}
+
 export function useAppearance() {
   const [theme, setTheme] = useState(savedTheme);
+  const [effects, setEffects] = useState(savedEffects);
   const [systemDark, setSystemDark] = useState(darkMode.matches);
   const systemPalette: Palette = systemDark ? "graphite" : "paper";
 
@@ -39,22 +50,39 @@ export function useAppearance() {
     document.documentElement.dataset.palette = theme === "system" ? systemPalette : theme;
   }, [theme, systemPalette]);
 
+  useLayoutEffect(() => {
+    document.documentElement.dataset.effects = effects ? "on" : "off";
+  }, [effects]);
+
   function chooseTheme(next: Theme) {
     setTheme(next);
     try { localStorage.setItem(storageKey, next); }
     catch { /* The theme can still change if storage is unavailable. */ }
   }
 
-  return { theme, systemPalette, chooseTheme };
+  function chooseEffects(enabled: boolean) {
+    setEffects(enabled);
+    try { localStorage.setItem(effectsKey, enabled ? "on" : "off"); }
+    catch { /* The preference still applies for this session. */ }
+  }
+
+  return { theme, systemPalette, chooseTheme, effects, chooseEffects };
 }
 
-export function Appearance({ theme, systemPalette, chooseTheme, children }: ReturnType<typeof useAppearance> & { children?: ReactNode }) {
+export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseEffects, children }: ReturnType<typeof useAppearance> & { children?: ReactNode }) {
   return (
     <main className="main settings-main">
       <div className="page-heading"><h1>Настройки</h1></div>
-      <fieldset className="theme-picker" aria-describedby="theme-hint">
+      <label className="panel appearance-effects">
+        <span><strong id="effects-label">Анимация интерфейса</strong>
+          <span id="effects-hint">Плавная подсветка карты и открытие панели сведений</span>
+          <span className="motion-system-note">Системная настройка ограничивает движение.</span>
+        </span>
+        <input className="appearance-switch" type="checkbox" role="switch" checked={effects}
+          aria-labelledby="effects-label" aria-describedby="effects-hint" onChange={(event) => chooseEffects(event.target.checked)} />
+      </label>
+      <fieldset className="theme-picker">
         <legend>Оформление</legend>
-        <p id="theme-hint" className="theme-hint">Тема применяется сразу ко всему приложению.</p>
         <div className="theme-grid">
           {themes.map(({ id, label, description }) => (
             <label key={id} className="theme-option">

@@ -19,6 +19,7 @@ export type Scan = Omit<Progress, "currentPath"> & {
   estimatedFiles: number;
   durationMs: number;
   freeBytes?: number | null;
+  reused?: boolean;
 };
 export type Entry = {
   id: number;
@@ -98,6 +99,7 @@ export const api = {
   },
   cancel: () => invoke("cancel_scan"),
   reveal: (scanId: number, entryId: number) => invoke("reveal_entry", { scanId, entryId }),
+  revealFolder: (path: string) => invoke<void>("reveal_folder", { path }),
   pickFolder: (title = "Папка для сканирования") => open({ directory: true, multiple: false, title }),
 };
 

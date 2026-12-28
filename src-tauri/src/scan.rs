@@ -4,7 +4,7 @@ use crate::{
     platform::{self, display_path},
     store,
 };
-use rusqlite::params;
+use rusqlite::{params, TransactionBehavior};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, ReadDir},
@@ -13,21 +13,19 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod snapshot;
+use snapshot::{Record, Size, Writer};
+
 struct Folder {
     id: i64,
     path: PathBuf,
     children: ReadDir,
     rule: Rule,
-    bytes: u64,
-    logical_bytes: u64,
-    estimated: bool,
+    size: Size,
+    old_size: Option<Size>,
+    #[cfg(windows)]
+    allocations: platform::DirectoryUsage,
 }
-
-const INSERT_ENTRY: &str = "INSERT INTO entries
-    (scan_id, parent_id, name, name_key, path, directory, bytes, logical_bytes,
-     rule, category, estimated, shared) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
-const UPDATE_FOLDER: &str =
-    "UPDATE entries SET bytes = ?1, logical_bytes = ?2, estimated = ?3 WHERE id = ?4";
 
 pub fn run(
     database: &Path,
@@ -55,36 +53,31 @@ pub fn run(
     let root_rule = classify(&root, &root_name.to_lowercase(), true, OTHER);
     let created_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
     let mut connection = store::connect(database)?;
-    let transaction = connection.transaction()?;
-    transaction.execute(
-        "INSERT INTO scans (root, created_at, source) VALUES (?1, ?2, ?3)",
-        params![root_text, created_at, source_text],
-    )?;
-    let scan_id = transaction.last_insert_rowid();
-    let mut insert = transaction.prepare(INSERT_ENTRY)?;
-    let mut update_folder = transaction.prepare(UPDATE_FOLDER)?;
-    let root_id = insert.insert(params![
-        scan_id,
-        None::<i64>,
-        root_name,
-        root_name.to_lowercase(),
-        root_text,
-        true,
-        0,
-        0,
-        root_rule.id,
-        root_rule.category,
-        false,
-        false
-    ])?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let previous = store::previous_scan(&transaction, &root_text, &source_text)?;
+    // The rowid range streams the old tree in scan order without sorting its entries.
+    let mut previous_entries = transaction.prepare("SELECT id, parent_id, name, name_key, path,
+        directory, bytes, logical_bytes, rule, category, estimated, shared
+        FROM entries NOT INDEXED WHERE id >= ?1 AND id < ?1 + ?2 AND scan_id = ?3 ORDER BY id")?;
+    let existing = if let Some(scan) = &previous {
+        Some(previous_entries.query(params![scan.root_id, scan.files + scan.folders, scan.id])?)
+    } else {
+        None
+    };
+    let mut snapshot = Writer::new(&transaction, previous.as_ref(), existing, &root_text, &source_text, created_at);
+    let (root_id, old_size) = snapshot.entry(Record {
+        parent: None, name: &root_name, key: &root_name.to_lowercase(), path: &root_text, directory: true,
+        rule: root_rule, size: Size::default(), shared: false,
+    })?;
     let mut roots = vec![Folder {
         id: root_id,
         path: root,
         children,
         rule: root_rule,
-        bytes: 0,
-        logical_bytes: 0,
-        estimated: false,
+        size: Size::default(),
+        old_size,
+        #[cfg(windows)]
+        allocations: platform::DirectoryUsage::default(),
     }];
     let mut progress = Progress {
         folders: 1,
@@ -109,16 +102,11 @@ pub fn run(
         }
         let Some(next) = folder.children.next() else {
             let finished = roots.pop().expect("active folder exists");
-            update_folder.execute(params![
-                finished.bytes,
-                finished.logical_bytes,
-                finished.estimated,
-                finished.id
-            ])?;
+            snapshot.close_folder(finished.id, finished.old_size, finished.size)?;
             if let Some(parent) = roots.last_mut() {
-                parent.bytes += finished.bytes;
-                parent.logical_bytes += finished.logical_bytes;
-                parent.estimated |= finished.estimated;
+                parent.size.bytes += finished.size.bytes;
+                parent.size.logical += finished.size.logical;
+                parent.size.estimated |= finished.size.estimated;
             }
             continue;
         };
@@ -135,8 +123,8 @@ pub fn run(
             continue;
         }
         let path = next.path();
-        let name = next.file_name();
-        let name = name.to_string_lossy();
+        let filename = next.file_name();
+        let name = filename.to_string_lossy();
         if matches!(
             name.as_ref(),
             "index.sqlite3" | "index.sqlite3-wal" | "index.sqlite3-shm" | "cleanup.sqlite3" | "cleanup.sqlite3-wal" | "cleanup.sqlite3-shm"
@@ -156,28 +144,19 @@ pub fn run(
                 progress.skipped += 1;
                 continue;
             };
-            let id = insert.insert(params![
-                scan_id,
-                parent_id,
-                name,
-                key,
-                display_path(&path),
-                true,
-                0,
-                0,
-                rule.id,
-                rule.category,
-                false,
-                false
-            ])?;
+            let (id, old_size) = snapshot.entry(Record {
+                parent: Some(parent_id), name: &name, key: &key, path: &display_path(&path), directory: true,
+                rule, size: Size::default(), shared: false,
+            })?;
             roots.push(Folder {
                 id,
                 path,
                 children,
                 rule,
-                bytes: 0,
-                logical_bytes: 0,
-                estimated: false,
+                size: Size::default(),
+                old_size,
+                #[cfg(windows)]
+                allocations: platform::DirectoryUsage::default(),
             });
             progress.folders += 1;
             continue;
@@ -195,41 +174,40 @@ pub fn run(
                 estimated: true,
             }
         } else {
-            platform::usage(&path, &metadata)
+            #[cfg(windows)]
+            let allocation = folder.allocations.file(&folder.path, &filename, &metadata);
+            #[cfg(not(windows))]
+            let allocation = None;
+            allocation.unwrap_or_else(|| platform::usage(&path, &metadata))
         };
         let shared = usage
             .identity
             .is_some_and(|identity| !seen_links.insert(identity));
         let bytes = if shared { 0 } else { usage.bytes };
         let logical = metadata.len();
-        insert.execute(params![
-            scan_id,
-            parent_id,
-            name,
-            key,
-            display_path(&path),
-            false,
-            bytes,
-            logical,
-            rule.id,
-            rule.category,
-            usage.estimated,
-            shared
-        ])?;
-        folder.bytes += bytes;
-        folder.logical_bytes += logical;
-        folder.estimated |= usage.estimated;
+        snapshot.entry(Record {
+            parent: Some(parent_id), name: &name, key: &key, path: &display_path(&path), directory: false,
+            rule, size: Size { bytes, logical, estimated: usage.estimated }, shared,
+        })?;
+        folder.size.bytes += bytes;
+        folder.size.logical += logical;
+        folder.size.estimated |= usage.estimated;
         progress.files += 1;
         progress.bytes += bytes;
         logical_bytes += logical;
         estimated_files += u64::from(usage.estimated);
         *category_totals.entry(rule.category).or_default() += bytes;
     }
-    drop(insert);
-    drop(update_folder);
     if cancelled.load(Ordering::Relaxed) {
         return Ok(None);
     }
+    if let Some(reused) = snapshot.reused(progress.skipped)? {
+        on_progress(progress);
+        return Ok(Some(reused));
+    }
+    let (scan_id, root_id) = snapshot.ids()?;
+    drop(snapshot);
+    drop(previous_entries);
     for (category, bytes) in category_totals {
         transaction.execute(
             "INSERT INTO totals VALUES (?1, ?2, ?3)",
@@ -277,6 +255,7 @@ pub fn run(
         estimated_files,
         duration_ms,
         free_bytes,
+        reused: false,
     }))
 }
 
@@ -284,6 +263,42 @@ pub fn run(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn reuses_exact_report_and_saves_changes_even_when_the_total_stays_the_same() {
+        let base = std::env::temp_dir().join(format!("disk-inspector-reuse-{}", std::process::id()));
+        let root = base.join("fixture");
+        let child = root.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let database = base.join("index.sqlite3");
+        store::initialize(&database).unwrap();
+        fs::write(child.join("first.bin"), vec![3; 4096]).unwrap();
+        fs::write(child.join("empty.bin"), []).unwrap();
+        let scan = || run(&database, &root, &AtomicBool::new(false), |_| {}).unwrap().unwrap();
+
+        let initial = scan();
+        let unchanged = scan();
+        assert!(unchanged.reused);
+        assert_eq!((unchanged.id, unchanged.created_at), (initial.id, initial.created_at));
+        assert_eq!(store::history(&database).unwrap().len(), 1);
+
+        fs::rename(child.join("first.bin"), child.join("renamed.bin")).unwrap();
+        let renamed = scan();
+        assert!(!renamed.reused);
+        assert_ne!(renamed.id, initial.id);
+        assert_eq!(renamed.logical_bytes, initial.logical_bytes);
+        let folder = store::folder_view(&database, renamed.id, renamed.root_id, "", None, 10).unwrap();
+        let items = store::folder_view(&database, renamed.id, folder.items[0].id, "", None, 10).unwrap();
+        assert!(items.items.iter().any(|entry| entry.name == "renamed.bin"));
+        assert!(!items.items.iter().any(|entry| entry.name == "first.bin"));
+
+        fs::remove_file(child.join("empty.bin")).unwrap();
+        let removed = scan();
+        assert!(!removed.reused);
+        assert_eq!(removed.files, 1);
+        assert!(scan().reused);
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn scan_groups_files_and_rolls_back_cancelled_runs() {

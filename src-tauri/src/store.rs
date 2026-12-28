@@ -89,6 +89,7 @@ fn scan(row: &Row<'_>) -> rusqlite::Result<Scan> {
         estimated_files: row.get(9)?,
         duration_ms: row.get(10)?,
         free_bytes: row.get(12)?,
+        reused: false,
     })
 }
 
@@ -118,6 +119,11 @@ pub fn history(path: &Path) -> rusqlite::Result<Vec<Scan>> {
     ))?;
     let rows = statement.query_map([], scan)?;
     rows.collect()
+}
+
+pub fn previous_scan(db: &Connection, root: &str, source: &str) -> rusqlite::Result<Option<Scan>> {
+    db.query_row(&format!("SELECT {SCAN_COLUMNS} FROM scans WHERE root = ?1
+        AND coalesce(source, root) = ?2 ORDER BY id DESC LIMIT 1"), params![root, source], scan).optional()
 }
 
 pub fn search_reports(database: &Path, search: &str, limit: u32) -> rusqlite::Result<Vec<SearchHit>> {

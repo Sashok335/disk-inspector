@@ -127,6 +127,7 @@ function App() {
   const reportReady = activeReport !== null && viewResult?.key === viewKey && search.trim() === searchKey.trim();
   const view = reportReady ? viewResult.folder : demoRoot;
   const unfiltered = mapResult?.key === mapKey ? mapResult.folder : null;
+  const mapFolderPath = unfiltered && (unfiltered.folder.id === scan.rootId ? reportSource(scan) : unfiltered.folder.path);
   const viewError = viewFailure?.key === viewKey ? viewFailure.message : null;
   const totals = demo ? demoCategories : categoryResult?.report === scan.id ? categoryResult.totals : [];
   const filtering = searchKey.trim().length > 0 || category !== null;
@@ -282,13 +283,18 @@ function App() {
     try {
       const result = await api.scan(path, setProgress);
       if (result) {
-        setHistory((previous) => [result, ...previous].slice(0, historyLimit));
         const stillFollowing = target.current === scanView
           || target.current.followLatest && pathKey(target.current.path) === pathKey(path);
-        if (stillFollowing) {
+        setHistory((reports) => reports.some(({ id }) => id === result.id) ? reports : [result, ...reports].slice(0, historyLimit));
+        if (result.reused) {
+          setRecycled((items) => new Set([...items].filter((key) => !key.startsWith(`${result.id}:`))));
+          setNotice({ text: `Отчёт совпал с предыдущим · ${path}` });
+        } else {
+          if (!stillFollowing || currentTab.current !== "disk") setBackgroundScanId(result.id);
+        }
+        if (stillFollowing && (!result.reused || result.id !== previous?.id || target.current !== scanView)) {
           showScan(result, reportSource(result), true);
         }
-        if (!stillFollowing || currentTab.current !== "disk") setBackgroundScanId(result.id);
         void refreshDrives(false);
       } else {
         setNotice({ text: `Сканирование остановлено · ${path}` });
@@ -349,6 +355,15 @@ function App() {
     } catch (error) {
       setNotice({ text: message(error), error: true });
     }
+  }
+
+  async function revealFolder(path: string) {
+    if (!desktop) {
+      setNotice({ text: "Эта папка откроется в Проводнике в версии для Windows." });
+      return;
+    }
+    try { await api.revealFolder(path); }
+    catch (error) { setNotice({ text: message(error), error: true }); }
   }
 
   function navigate(next: Tab, opener: HTMLElement | null = null) {
@@ -527,7 +542,9 @@ function App() {
         <Brand compact />
         <div className="toolbar-route">
           <strong>{tabLabels[tab]}</strong>
-          {tab === "disk" && targetPath && <><ChevronRight size={14} aria-hidden="true" /><code title={targetPath}>{targetPath}</code></>}
+          {tab === "disk" && targetPath && <><ChevronRight size={14} aria-hidden="true" />
+            <button type="button" className="path-link" title={targetPath} aria-label={`Открыть папку ${targetPath}`}
+              onClick={() => void revealFolder(targetPath)}><code>{targetPath}</code><ArrowUpRight size={14} aria-hidden="true" /></button></>}
         </div>
         {tab !== "settings" && <div className="title-actions">
           <span className={showingDemo ? "state-pill demo" : "state-pill"}>
@@ -659,7 +676,10 @@ function App() {
             <ArrowLeft size={16} /> К результатам
           </button>}
           <div className="page-heading storage-heading">
-            <div><h1>Обзор хранилища</h1>{targetPath && <p className="volume-path" title={targetPath}><HardDrive size={16} />{targetPath}</p>}</div>
+            <div><h1>Обзор хранилища</h1>{targetPath && <button className="volume-path path-link" title={targetPath} type="button"
+              aria-label={`Открыть папку ${targetPath}`} onClick={() => void revealFolder(targetPath)}>
+              <HardDrive size={16} aria-hidden="true" /><span>{targetPath}</span><ArrowUpRight size={14} aria-hidden="true" />
+            </button>}</div>
             {activeReport && !demo && <span className="scan-date"><Clock3 size={14} />{scanDate(scan.createdAt)}</span>}
           </div>
 
@@ -700,7 +720,16 @@ function App() {
           <section className="panel map-panel">
             <div className="panel-heading map-heading">
               <div><h2>Карта диска</h2><p className="quiet">Площадь блока показывает размер</p></div>
-              {unfiltered && <span className="map-location" title={unfiltered.folder.path}><Folder size={15} />{unfiltered.folder.path}</span>}
+              {mapFolderPath && <div className="map-actions">
+                <button className="map-location path-link" type="button" title={mapFolderPath}
+                  aria-label={`Открыть папку ${mapFolderPath}`} onClick={() => void revealFolder(mapFolderPath)}>
+                  <Folder size={15} aria-hidden="true" /><span>{mapFolderPath}</span><ArrowUpRight size={14} aria-hidden="true" />
+                </button>
+                <button className="button secondary map-refresh" type="button" disabled={busy || picking || loadingStorage}
+                  title={`Пересканировать ${mapFolderPath}`} onClick={() => void startScan(mapFolderPath)}>
+                  <RefreshCw size={15} aria-hidden="true" /> Обновить папку
+                </button>
+              </div>}
             </div>
             {unfiltered ? <Treemap items={unfiltered.items} selected={selected?.id} onOpen={openEntry}
               totalBytes={unfiltered.folder.bytes} empty="Здесь нет объектов с ненулевым размером" />

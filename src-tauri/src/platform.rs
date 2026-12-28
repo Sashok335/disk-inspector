@@ -1,6 +1,11 @@
 use crate::model::Drive;
 use std::{fs::Metadata, path::Path};
 
+#[cfg(windows)]
+mod ntfs;
+#[cfg(windows)]
+pub use ntfs::DirectoryUsage;
+
 pub struct Usage {
     pub bytes: u64,
     pub identity: Option<(u64, u128)>,

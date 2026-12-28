@@ -35,6 +35,7 @@ pub struct Scan {
     pub estimated_files: u64,
     pub duration_ms: u64,
     pub free_bytes: Option<u64>,
+    pub reused: bool,
 }
 
 #[derive(Serialize)]

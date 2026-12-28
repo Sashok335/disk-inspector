@@ -191,6 +191,17 @@ async fn reveal_entry(
 }
 
 #[tauri::command]
+async fn reveal_folder(path: String) -> Result<(), String> {
+    background(move || {
+        let path = Path::new(&path);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("Папка недоступна или больше не существует.".into());
+        }
+        platform::reveal(path)
+    }).await
+}
+
+#[tauri::command]
 async fn prepare_file_cleanup(
     engine: State<'_, Engine>,
     scan_id: i64,
@@ -451,6 +462,7 @@ fn main() {
             folder_view,
             compare_scans,
             reveal_entry,
+            reveal_folder,
             prepare_file_cleanup,
             recycle_report_file,
             inspect_cleanup_item,

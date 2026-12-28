@@ -5,7 +5,8 @@
 <p align="center">Визуальный анализатор дисков и приложений для Windows</p>
 
 <p align="center">
-  <a href="https://github.com/Sashok335/disk-inspector/releases/download/v0.9.1/Disk-Inspector-0.9.1-Windows-x64.zip"><strong>Скачать v0.9.1 для Windows x64</strong></a>
+  <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.0.0/Disk-Inspector-1.0.0-Windows-x64.exe"><strong>Скачать v1.0.0 для Windows x64</strong></a>
+  · <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.0.0/Disk-Inspector-1.0.0-Windows-x64.zip">ZIP-архив</a>
   · <a href="https://github.com/Sashok335/disk-inspector/releases">Все релизы</a>
   · <a href="docs/guide.md">Руководство</a>
 </p>
@@ -36,8 +37,8 @@ Disk Inspector показывает, куда уходит место на ди�
 
 ## Запуск
 
-1. Скачай архив Windows x64 из [последнего релиза](https://github.com/Sashok335/disk-inspector/releases/latest).
-2. Распакуй архив и открой `Disk Inspector.exe`.
+1. Скачай `.exe` или ZIP-архив Windows x64 из [последнего релиза](https://github.com/Sashok335/disk-inspector/releases/latest).
+2. Запусти скачанный `.exe`. Если скачал ZIP, распакуй его и открой `Disk Inspector.exe`.
 3. Выбери диск или папку и запусти сканирование.
 
 Интерфейс использует [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Подробности про размер на диске, приложения, защиту папок и занятые файлы есть в [руководстве](docs/guide.md).
@@ -57,4 +58,4 @@ npm run tauri dev
 
 ## История
 
-Версии **v0.1.0–v0.9.1** доступны в [релизах](https://github.com/Sashok335/disk-inspector/releases). В [журнале изменений](CHANGELOG.md) указаны даты и содержание каждого выпуска. Ранние коммиты восстановлены из сохранённых архивов исходников, по одному снимку на версию. Дата каждого коммита соответствует времени своего архива.
+Версии **v0.1.0–v1.0.0** доступны в [релизах](https://github.com/Sashok335/disk-inspector/releases). В [журнале изменений](CHANGELOG.md) указаны даты и содержание каждого выпуска. Ранние коммиты восстановлены из сохранённых архивов исходников, по одному снимку на версию. Дата каждого коммита соответствует времени своего архива.

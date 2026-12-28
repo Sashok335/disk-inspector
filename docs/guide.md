@@ -6,7 +6,7 @@
 
 ## Запуск на Windows x64
 
-Распакуй архив Windows и запусти `Disk Inspector.exe`. Для интерфейса нужен [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), который обычно уже установлен в Windows 11.
+Запусти скачанный `.exe`. Если скачал ZIP-архив, распакуй его и открой `Disk Inspector.exe`. Для интерфейса нужен [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), который обычно уже установлен в Windows 11.
 
 Приложение запускается с правами текущего пользователя. В отчёте видно, сколько объектов пропущено из-за прав доступа, ссылок или границ тома. Содержимое обычных файлов сканер не читает. Приложение записывает собственный индекс и восемь последних отчётов в SQLite в локальной папке данных приложения.
 

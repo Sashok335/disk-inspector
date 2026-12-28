@@ -1,11 +1,11 @@
 import { createRoot } from "react-dom/client";
 import {
-  ArrowDown, ArrowLeft, ArrowUpRight, Box, ChevronRight, Clock3, File,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
   Folder, FolderOpen, Gamepad2, Gauge, GitCompareArrows, HardDrive, Info, ListPlus, RefreshCw, ScanLine, Search,
   Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
 import {
-  useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
+  useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
 } from "react";
 import {
   api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoFolderAt, demoHistory, demoReportFolder, demoScan,
@@ -38,6 +38,8 @@ const historyLimit = 8;
 const demoRoot = demoFolder(demoScan.rootId, "", null, initialLimit);
 type Tab = "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
 type ResultsTab = "search" | "comparison";
+type FolderStep = { scanId: number; folderId: number };
+type FolderTrail = { back: FolderStep[]; forward: FolderStep[] };
 const compactViewport = window.matchMedia("(max-width: 1040px)");
 const subscribeToViewport = (notify: () => void) => {
   compactViewport.addEventListener("change", notify);
@@ -58,14 +60,15 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function IconButton({ label, children, onClick, disabled }: {
+function IconButton({ label, children, onClick, disabled, shortcut }: {
   label: string;
   children: ReactNode;
   onClick: () => void;
   disabled?: boolean;
+  shortcut?: string;
 }) {
   return <button className="icon-button" type="button" onClick={onClick} disabled={disabled}
-    title={label} aria-label={label}>{children}</button>;
+    title={label} aria-label={label} aria-keyshortcuts={shortcut}>{children}</button>;
 }
 
 function App() {
@@ -79,6 +82,8 @@ function App() {
   const [history, setHistory] = useState<Scan[]>([]);
   const [activeReport, setActiveReport] = useState<Scan | null>(desktop ? null : demoScan);
   const [folderId, setFolderId] = useState(demoScan.rootId);
+  const [folderTrail, setFolderTrail] = useState<FolderTrail>({ back: [], forward: [] });
+  const folderVisit = useRef(0);
   const [viewResult, setViewResult] = useState<{ key: string; folder: FolderView } | null>(null);
   const [mapResult, setMapResult] = useState<{ key: string; folder: FolderView } | null>(null);
   const [viewFailure, setViewFailure] = useState<{ key: string; message: string } | null>(null);
@@ -119,6 +124,10 @@ function App() {
   const application = useApplications(setNotice);
   const ownership = useMemo(() => ownerIndex(application.catalog.apps), [application.catalog.apps]);
   const scan = activeReport ?? demoScan;
+  const knownReports = desktop ? history : demoHistory;
+  const isAvailable = (step: FolderStep) => knownReports.some(({ id }) => id === step.scanId);
+  const canGoBack = folderTrail.back.some(isAvailable);
+  const canGoForward = folderTrail.forward.some(isAvailable);
   const demo = activeReport !== null && scan.id <= 0;
   const busy = scanningPath !== null;
   const showingDemo = tab === "disk" ? demo : !desktop;
@@ -144,16 +153,17 @@ function App() {
     setDrawerOpen(false);
   }
 
-  function showScan(next: Scan | null, path = next ? reportSource(next) : "", followLatest = false) {
+  function showScan(next: Scan | null, path = next ? reportSource(next) : "", followLatest = false,
+    folder?: { id?: number; preserveTrail?: boolean }) {
     target.current = { path, followLatest };
     setTargetPath(path);
     setActiveReport(next);
-    setFolderId(next?.rootId ?? demoScan.rootId);
-    clearSelection();
-    setSearch("");
-    setSearchKey("");
-    setCategory(null);
-    setLimit(initialLimit);
+    const rootId = next?.rootId ?? demoScan.rootId;
+    const initialFolder = folder?.id ?? rootId;
+    if (!folder?.preserveTrail) {
+      setFolderTrail({ back: next && initialFolder !== rootId ? [{ scanId: next.id, folderId: rootId }] : [], forward: [] });
+    }
+    showFolder(initialFolder);
   }
 
   useLayoutEffect(() => {
@@ -227,7 +237,8 @@ function App() {
     return () => { active = false; };
   }, [activeReport, demo, scan.id, folderId, searchKey, category, limit, viewKey, mapKey, filtering]);
 
-  function enter(folder: number) {
+  function showFolder(folder: number, changed = true) {
+    if (changed) folderVisit.current++;
     setFolderId(folder);
     setSearch("");
     setSearchKey("");
@@ -235,6 +246,59 @@ function App() {
     clearSelection();
     setLimit(initialLimit);
   }
+
+  function enter(folder: number) {
+    if (activeReport && folder !== folderId) {
+      setFolderTrail(({ back }) => ({ back: [...back.filter(isAvailable), { scanId: scan.id, folderId }], forward: [] }));
+    }
+    showFolder(folder, folder !== folderId);
+  }
+
+  function stepFolder(direction: keyof FolderTrail) {
+    const steps = folderTrail[direction].filter(isAvailable);
+    const step = steps.pop();
+    const report = step && knownReports.find(({ id }) => id === step.scanId);
+    if (!step || !report || !activeReport) return;
+    const opposite = direction === "back" ? "forward" : "back";
+    const nextTrail = { ...folderTrail };
+    nextTrail[direction] = steps;
+    nextTrail[opposite] = [...folderTrail[opposite].filter(isAvailable), { scanId: scan.id, folderId }];
+    setFolderTrail(nextTrail);
+    if (report.id === activeReport.id) showFolder(step.folderId);
+    else showScan(report, reportSource(report), false, { id: step.folderId, preserveTrail: true });
+  }
+
+  const folderShortcut = useEffectEvent((direction: keyof FolderTrail) => {
+    if (!document.querySelector("dialog[open]")) stepFolder(direction);
+  });
+
+  useEffect(() => {
+    if (tab !== "disk") return;
+    function preventMouseNavigation(event: MouseEvent) {
+      if (event.button === 3 || event.button === 4) event.preventDefault();
+    }
+    function onMouseUp(event: MouseEvent) {
+      if (event.button !== 3 && event.button !== 4) return;
+      event.preventDefault();
+      folderShortcut(event.button === 3 ? "back" : "forward");
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+          || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+      event.preventDefault();
+      if (!event.repeat) folderShortcut(event.key === "ArrowLeft" ? "back" : "forward");
+    }
+    window.addEventListener("mousedown", preventMouseNavigation, true);
+    window.addEventListener("auxclick", preventMouseNavigation, true);
+    window.addEventListener("mouseup", onMouseUp, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", preventMouseNavigation, true);
+      window.removeEventListener("auxclick", preventMouseNavigation, true);
+      window.removeEventListener("mouseup", onMouseUp, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [tab]);
 
   function openEntry(entry: Entry) {
     if (entry.directory) enter(entry.id);
@@ -264,7 +328,7 @@ function App() {
     }
   }
 
-  async function startScan(path: string) {
+  async function startScan(path: string, fromMap = false) {
     if (!desktop) {
       setNotice({ text: "Сканирование доступно в приложении Disk Inspector. Здесь открыта демонстрация." });
       return;
@@ -276,15 +340,16 @@ function App() {
     setNotice(null);
     const previous = activeReport && pathKey(reportSource(activeReport)) === pathKey(path)
       ? activeReport : recentReport(history, path);
-    if ((previous && previous.id !== activeReport?.id) || (!activeReport && pathKey(targetPath) !== pathKey(path))) {
+    if (!fromMap && ((previous && previous.id !== activeReport?.id) || (!activeReport && pathKey(targetPath) !== pathKey(path)))) {
       showScan(previous, path, true);
     }
     const scanView = target.current;
+    const visit = folderVisit.current;
     try {
       const result = await api.scan(path, setProgress);
       if (result) {
-        const stillFollowing = target.current === scanView
-          || target.current.followLatest && pathKey(target.current.path) === pathKey(path);
+        const stillFollowing = (target.current === scanView
+          || target.current.followLatest && pathKey(target.current.path) === pathKey(path)) && (!fromMap || folderVisit.current === visit);
         setHistory((reports) => reports.some(({ id }) => id === result.id) ? reports : [result, ...reports].slice(0, historyLimit));
         if (result.reused) {
           setRecycled((items) => new Set([...items].filter((key) => !key.startsWith(`${result.id}:`))));
@@ -292,8 +357,8 @@ function App() {
         } else {
           if (!stillFollowing || currentTab.current !== "disk") setBackgroundScanId(result.id);
         }
-        if (stillFollowing && (!result.reused || result.id !== previous?.id || target.current !== scanView)) {
-          showScan(result, reportSource(result), true);
+        if (stillFollowing && (!result.reused || result.id !== activeReport?.id || target.current !== scanView)) {
+          showScan(result, reportSource(result), true, { preserveTrail: fromMap });
         }
         void refreshDrives(false);
       } else {
@@ -387,8 +452,7 @@ function App() {
   function openResult(report: Scan, entry: Entry, opener: HTMLElement) {
     const source = currentTab.current;
     if (source !== "search" && source !== "comparison") return;
-    showScan(report);
-    setFolderId(entry.directory ? entry.id : entry.parentId ?? report.rootId);
+    showScan(report, undefined, false, { id: entry.directory ? entry.id : entry.parentId ?? report.rootId });
     selectEntry(entry);
     setReportBack(source);
     navigate("disk", opener);
@@ -397,8 +461,7 @@ function App() {
   function inspectGame(game: LibraryGame) {
     const report = (desktop ? history : demoHistory).find(({ id }) => id === game.report?.scanId);
     if (game.report && report) {
-      showScan(report);
-      enter(game.report.folderId);
+      showScan(report, undefined, false, { id: game.report.folderId });
       navigate("disk");
     } else if (!scanInFlight.current) {
       navigate("disk");
@@ -630,17 +693,18 @@ function App() {
                 );
               })}
             </div>
-            <h2 className="side-heading history-heading">История</h2>
-            <div className="history">
-              {history.length === 0 && <p>Здесь появятся завершённые сканирования.</p>}
-              {history.map((item) => (
-                <button type="button" key={item.id} className={item.id === scan.id ? "history-item active" : "history-item"}
-                  onClick={() => { setNotice(null); showScan(item); }} aria-pressed={item.id === activeReport?.id}>
-                  <Clock3 size={15} />
-                  <span><strong title={reportSource(item)}>{reportSource(item)}</strong><small>{scanDate(item.createdAt)}</small></span>
-                </button>
-              ))}
-            </div>
+            {history.length > 0 && <details className="scan-history">
+              <summary><Clock3 size={15} aria-hidden="true" /> История сканов <ChevronDown size={14} aria-hidden="true" /></summary>
+              <div className="history">
+                {history.map((item) => (
+                  <button type="button" key={item.id} className={item.id === scan.id ? "history-item active" : "history-item"}
+                    onClick={() => { setNotice(null); showScan(item); }} aria-pressed={item.id === activeReport?.id}>
+                    <Clock3 size={15} aria-hidden="true" />
+                    <span><strong title={reportSource(item)}>{reportSource(item)}</strong><small>{scanDate(item.createdAt)}</small></span>
+                  </button>
+                ))}
+              </div>
+            </details>}
             </>}
           </div>
           <div className="privacy"><ShieldCheck size={17} /><span>Файлы остаются на устройстве</span></div>
@@ -719,14 +783,24 @@ function App() {
 
           <section className="panel map-panel">
             <div className="panel-heading map-heading">
-              <div><h2>Карта диска</h2><p className="quiet">Площадь блока показывает размер</p></div>
+              <div className="map-heading-start">
+                <div className="folder-arrows" role="group" aria-label="Навигация по папкам">
+                  <IconButton label="Назад по папкам" shortcut="Alt+ArrowLeft" disabled={!canGoBack} onClick={() => stepFolder("back")}>
+                    <ArrowLeft size={17} aria-hidden="true" />
+                  </IconButton>
+                  <IconButton label="Вперёд по папкам" shortcut="Alt+ArrowRight" disabled={!canGoForward} onClick={() => stepFolder("forward")}>
+                    <ArrowRight size={17} aria-hidden="true" />
+                  </IconButton>
+                </div>
+                <div><h2>Карта диска</h2><p className="quiet">Площадь блока показывает размер</p></div>
+              </div>
               {mapFolderPath && <div className="map-actions">
                 <button className="map-location path-link" type="button" title={mapFolderPath}
                   aria-label={`Открыть папку ${mapFolderPath}`} onClick={() => void revealFolder(mapFolderPath)}>
                   <Folder size={15} aria-hidden="true" /><span>{mapFolderPath}</span><ArrowUpRight size={14} aria-hidden="true" />
                 </button>
                 <button className="button secondary map-refresh" type="button" disabled={busy || picking || loadingStorage}
-                  title={`Пересканировать ${mapFolderPath}`} onClick={() => void startScan(mapFolderPath)}>
+                  title={`Пересканировать ${mapFolderPath}`} onClick={() => void startScan(mapFolderPath, true)}>
                   <RefreshCw size={15} aria-hidden="true" /> Обновить папку
                 </button>
               </div>}

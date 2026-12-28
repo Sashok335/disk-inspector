@@ -6,6 +6,8 @@ mod cleanup;
 mod cleanup_state;
 mod games;
 mod model;
+#[cfg(windows)]
+mod notifications;
 mod platform;
 mod scan;
 mod store;
@@ -93,6 +95,7 @@ async fn open_library_game(engine: State<'_, Engine>, id: String, launcher: bool
 
 #[tauri::command]
 async fn scan_folder(
+    app: tauri::AppHandle,
     engine: State<'_, Engine>,
     path: String,
     progress: Channel<Progress>,
@@ -117,6 +120,12 @@ async fn scan_folder(
     })
     .await;
     *engine.current.lock().map_err(|error| error.to_string())? = None;
+    #[cfg(windows)]
+    if let Ok(Some(report)) = &result {
+        notifications::scan_finished(&app, report);
+    }
+    #[cfg(not(windows))]
+    let _ = app;
     result
 }
 

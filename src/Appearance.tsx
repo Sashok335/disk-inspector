@@ -1,4 +1,4 @@
-import { Monitor } from "lucide-react";
+import { ChartPie, Gauge, LayoutGrid, Monitor } from "lucide-react";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 
 const themes = [
@@ -17,7 +17,22 @@ type Palette = Exclude<Theme, "system">;
 
 const storageKey = "disk-inspector.theme";
 const effectsKey = "disk-inspector.effects";
+const chartKey = "disk-inspector.chart";
+const loadKey = "disk-inspector.scan-load";
+const incrementalKey = "disk-inspector.scan-usn";
 const darkMode = window.matchMedia("(prefers-color-scheme: dark)");
+type ChartStyle = "treemap" | "sunburst";
+type ScanLoad = "normal" | "gentle";
+
+function readPreference(key: string) {
+  try { return localStorage.getItem(key); }
+  catch { return null; }
+}
+
+function persist(key: string, value: string) {
+  try { localStorage.setItem(key, value); }
+  catch { /* The preference still applies for this session. */ }
+}
 
 function savedTheme(): Theme {
   try {
@@ -36,6 +51,9 @@ function savedEffects() {
 export function useAppearance() {
   const [theme, setTheme] = useState(savedTheme);
   const [effects, setEffects] = useState(savedEffects);
+  const [chart, setChart] = useState<ChartStyle>(() => readPreference(chartKey) === "sunburst" ? "sunburst" : "treemap");
+  const [scanLoad, setScanLoad] = useState<ScanLoad>(() => readPreference(loadKey) === "gentle" ? "gentle" : "normal");
+  const [incremental, setIncremental] = useState(() => readPreference(incrementalKey) === "on");
   const [systemDark, setSystemDark] = useState(darkMode.matches);
   const systemPalette: Palette = systemDark ? "graphite" : "paper";
 
@@ -66,10 +84,27 @@ export function useAppearance() {
     catch { /* The preference still applies for this session. */ }
   }
 
-  return { theme, systemPalette, chooseTheme, effects, chooseEffects };
+  function chooseChart(next: ChartStyle) {
+    setChart(next);
+    persist(chartKey, next);
+  }
+
+  function chooseScanLoad(next: ScanLoad) {
+    setScanLoad(next);
+    persist(loadKey, next);
+  }
+
+  function chooseIncremental(enabled: boolean) {
+    setIncremental(enabled);
+    persist(incrementalKey, enabled ? "on" : "off");
+  }
+
+  return { theme, systemPalette, chooseTheme, effects, chooseEffects, chart, chooseChart, scanLoad, chooseScanLoad,
+    incremental, chooseIncremental };
 }
 
-export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseEffects, children }: ReturnType<typeof useAppearance> & { children?: ReactNode }) {
+export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseEffects, chart, chooseChart,
+  scanLoad, chooseScanLoad, incremental, chooseIncremental, children }: ReturnType<typeof useAppearance> & { children?: ReactNode }) {
   return (
     <main className="main settings-main">
       <div className="page-heading"><h1>Настройки</h1></div>
@@ -80,6 +115,41 @@ export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseE
         </span>
         <input className="appearance-switch" type="checkbox" role="switch" checked={effects}
           aria-labelledby="effects-label" aria-describedby="effects-hint" onChange={(event) => chooseEffects(event.target.checked)} />
+      </label>
+      <div className="settings-options">
+        <fieldset className="panel settings-choice">
+          <legend>Диаграмма хранилища</legend>
+          <div className="settings-choice-row">
+            <label><LayoutGrid size={17} aria-hidden="true" />
+              <span><strong>Блоки</strong><small>Площадь по объёму</small></span>
+              <input type="radio" name="chart" value="treemap" checked={chart === "treemap"} onChange={() => chooseChart("treemap")} />
+            </label>
+            <label><ChartPie size={17} aria-hidden="true" />
+              <span><strong>Круговая</strong><small>Кольца вложенности</small></span>
+              <input type="radio" name="chart" value="sunburst" checked={chart === "sunburst"} onChange={() => chooseChart("sunburst")} />
+            </label>
+          </div>
+        </fieldset>
+        <fieldset className="panel settings-choice">
+          <legend>Нагрузка сканирования</legend>
+          <div className="settings-choice-row">
+            <label><Gauge size={17} aria-hidden="true" />
+              <span><strong>Обычная</strong><small>Скорость по умолчанию</small></span>
+              <input type="radio" name="scan-load" value="normal" checked={scanLoad === "normal"} onChange={() => chooseScanLoad("normal")} />
+            </label>
+            <label><Gauge size={17} aria-hidden="true" />
+              <span><strong>Бережная</strong><small>Ниже приоритет в Windows</small></span>
+              <input type="radio" name="scan-load" value="gentle" checked={scanLoad === "gentle"} onChange={() => chooseScanLoad("gentle")} />
+            </label>
+          </div>
+        </fieldset>
+      </div>
+      <label className="panel appearance-effects">
+        <span><strong id="usn-label">Частичный перескан NTFS</strong>
+          <span id="usn-hint">Переиспользует неизменившиеся папки, если Windows даёт доступ к журналу USN. Первый скан готовит индекс.</span>
+        </span>
+        <input className="appearance-switch" type="checkbox" role="switch" checked={incremental}
+          aria-labelledby="usn-label" aria-describedby="usn-hint" onChange={(event) => chooseIncremental(event.target.checked)} />
       </label>
       <fieldset className="theme-picker">
         <legend>Оформление</legend>

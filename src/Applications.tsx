@@ -28,8 +28,9 @@ function AppGlyph({ app, large = false }: { app: InstalledApp; large?: boolean }
 
 function AppSizeValue({ app, measurement }: { app: InstalledApp; measurement?: AppSize }) {
   if (measurement?.bytes != null) {
+    const date = measurement.measuredAt && new Date(measurement.measuredAt).toLocaleDateString("ru-RU");
     return <span className="app-size-value"><strong>{size(measurement.bytes)}</strong>
-      <small>{measurement.partial ? "Частичный замер" : "Замер папок"}</small></span>;
+      <small>{measurement.partial ? "Частичный замер" : "Замер папок"}{date ? ` · ${date}` : ""}</small></span>;
   }
   if (app.reportedBytes != null) {
     return <span className="app-size-value"><strong>{size(app.reportedBytes)}</strong>

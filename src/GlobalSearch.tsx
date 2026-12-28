@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { api, count, demoSearch, desktop, driveLabel, reportSource, scanDate, size, type Entry, type Scan, type SearchHit } from "./data";
 
 const pageSize = 100;
+const maxVisible = 300;
+let nextRequest = 0;
 
 export function GlobalSearch({ history, loadingReports, onOpen, onBrowse }: {
   history: Scan[];
@@ -12,27 +14,46 @@ export function GlobalSearch({ history, loadingReports, onOpen, onBrowse }: {
 }) {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(pageSize);
-  const [result, setResult] = useState<{ key: string; hits: SearchHit[]; error?: string } | null>(null);
+  const [result, setResult] = useState<{ key: string; hits: SearchHit[]; done: boolean; error?: string } | null>(null);
   const search = query.trim();
-  const key = JSON.stringify([search, limit, history.map(({ id }) => id)]);
+  const key = JSON.stringify([search, history.map(({ id }) => id)]);
   const current = result?.key === key ? result : null;
   const canSearch = history.length > 0 && [...search].length >= 2;
 
   useEffect(() => {
     if (!canSearch) return;
     let active = true;
+    let started = false;
+    const requestId = `${Date.now()}-${++nextRequest}`;
+    const cancel = () => { void api.cancelSearch(requestId).catch(() => undefined); };
     const timer = window.setTimeout(() => {
-      const request = desktop ? api.search(search, limit) : Promise.resolve(demoSearch(search, limit));
-      void request.then((hits) => { if (active) setResult({ key, hits }); })
-        .catch((error: unknown) => { if (active) setResult({ key, hits: [], error: String(error) }); });
-    }, 220);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [canSearch, key, search, limit]);
+      if (!desktop) {
+        setResult({ key, hits: demoSearch(search, maxVisible), done: true });
+        return;
+      }
+      started = true;
+      setResult({ key, hits: [], done: false });
+      void api.search(requestId, search, (hits) => {
+        if (!active) {
+          if (!hits.length) cancel();
+          return;
+        }
+        if (hits.length) setResult((previous) => previous?.key === key
+          ? { ...previous, hits: [...previous.hits, ...hits] } : previous);
+      }).then(() => {
+        if (active) setResult((previous) => previous?.key === key ? { ...previous, done: true } : previous);
+      }).catch((error: unknown) => {
+        if (active) setResult((previous) => previous?.key === key
+          ? { ...previous, error: String(error), done: true } : previous);
+      });
+    }, 180);
+    return () => { active = false; window.clearTimeout(timer); if (started) cancel(); };
+  }, [canSearch, key, search]);
 
   return (
     <main className="main tools-main">
       <div className="page-heading"><div><h1 tabIndex={-1}>Поиск по дискам</h1><p>Файлы и папки из последних отчётов</p></div></div>
-      <section className="panel" aria-busy={loadingReports || canSearch && !current}>
+      <section className="panel" aria-busy={loadingReports || canSearch && !current?.done}>
         <div className="tool-toolbar">
           <label className="search tool-search"><Search size={16} aria-hidden="true" />
             <input type="search" aria-label="Искать по всем дискам" placeholder="Имя файла, папки или .iso"
@@ -46,9 +67,9 @@ export function GlobalSearch({ history, loadingReports, onOpen, onBrowse }: {
             <button type="button" className="button primary" onClick={onBrowse}><ScanLine size={16} /> К сканированию</button>
           </div>
         ) : !canSearch && <p className="tool-empty quiet">Введи как минимум два символа.</p>}
-        {canSearch && !current && <p className="tool-empty quiet" role="status">Ищу по отчётам…</p>}
+        {canSearch && !current?.done && <p className={current?.hits.length ? "search-stream-status quiet" : "tool-empty quiet"} role="status">Ищу по отчётам…</p>}
         {current?.error && <p className="tool-empty error-text" role="alert">{current.error}</p>}
-        {current && !current.error && (current.hits.length ? <ul className="tool-list">
+        {current && (current.hits.length ? <ul className="tool-list">
           {current.hits.slice(0, limit).map(({ scanId, entry }) => {
             const scan = history.find(({ id }) => id === scanId);
             if (!scan) return null;
@@ -63,10 +84,10 @@ export function GlobalSearch({ history, loadingReports, onOpen, onBrowse }: {
                 onClick={(event) => onOpen(scan, entry, event.currentTarget)}><ArrowUpRight size={16} /></button>
             </li>;
           })}
-        </ul> : <p className="tool-empty quiet">Ничего не найдено</p>)}
+        </ul> : current.done && !current.error && <p className="tool-empty quiet">Ничего не найдено</p>)}
         {current && current.hits.length > limit && <div className="table-footer">
-          <span>Показаны крупнейшие совпадения</span>
-          {limit < 300 && <button type="button" className="text-button" onClick={() => setLimit(Math.min(limit + pageSize, 300))}>Показать ещё</button>}
+          <span>Показаны первые {count(limit)} совпадений</span>
+          {limit < maxVisible && <button type="button" className="text-button" onClick={() => setLimit(Math.min(limit + pageSize, maxVisible))}>Показать ещё</button>}
         </div>}
       </section>
     </main>

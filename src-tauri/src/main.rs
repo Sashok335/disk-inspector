@@ -14,6 +14,7 @@ mod store;
 
 use model::{CategoryTotal, Comparison, Drive, FolderView, Progress, Scan};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -25,6 +26,7 @@ use tauri::{ipc::Channel, Manager, State};
 struct Engine {
     database: PathBuf,
     current: Mutex<Option<Arc<AtomicBool>>>,
+    searches: Mutex<HashMap<String, Arc<AtomicBool>>>,
     catalog: Mutex<apps::Catalog>,
     games: Mutex<Vec<games::Game>>,
     measuring: Mutex<Option<Arc<AtomicBool>>>,
@@ -55,6 +57,52 @@ async fn scan_history(engine: State<'_, Engine>) -> Result<Vec<Scan>, String> {
 async fn search_reports(engine: State<'_, Engine>, search: String, limit: u32) -> Result<Vec<model::SearchHit>, String> {
     let database = engine.database.clone();
     background(move || store::search_reports(&database, &search, limit).map_err(|error| error.to_string())).await
+}
+
+#[tauri::command]
+async fn stream_search_reports(engine: State<'_, Engine>, request_id: String, search: String,
+    results: Channel<Vec<model::SearchHit>>) -> Result<(), String> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = engine.searches.lock().map_err(|error| error.to_string())?;
+        if active.contains_key(&request_id) { return Err("Поиск уже запущен.".into()); }
+        active.insert(request_id.clone(), cancelled.clone());
+    }
+    let database = engine.database.clone();
+    let worker_flag = cancelled.clone();
+    let result = background(move || {
+        if results.send(Vec::new()).is_err() { return Ok(()); }
+        store::stream_search(&database, &search, 301, worker_flag, |hits| results.send(hits).is_ok())
+            .map_err(|error| error.to_string())
+    }).await;
+    engine.searches.lock().map_err(|error| error.to_string())?.remove(&request_id);
+    if cancelled.load(Ordering::Relaxed) { Ok(()) } else { result }
+}
+
+#[tauri::command]
+fn cancel_report_search(engine: State<'_, Engine>, request_id: String) {
+    if let Ok(searches) = engine.searches.lock() {
+        if let Some(flag) = searches.get(&request_id) { flag.store(true, Ordering::Relaxed); }
+    }
+}
+
+#[tauri::command]
+async fn clear_scan_history(engine: State<'_, Engine>) -> Result<usize, String> {
+    {
+        let mut current = engine.current.lock().map_err(|error| error.to_string())?;
+        if current.is_some() { return Err("Дождись завершения текущего сканирования.".into()); }
+        *current = Some(Arc::new(AtomicBool::new(false)));
+    }
+    let database = engine.database.clone();
+    let result = background(move || store::clear_history(&database).map_err(|error| error.to_string())).await;
+    *engine.current.lock().map_err(|error| error.to_string())? = None;
+    result
+}
+
+#[tauri::command]
+async fn map_branches(engine: State<'_, Engine>, scan_id: i64, folder_id: i64) -> Result<Vec<model::MapBranch>, String> {
+    let database = engine.database.clone();
+    background(move || store::map_branches(&database, scan_id, folder_id).map_err(|error| error.to_string())).await
 }
 
 #[tauri::command]
@@ -99,6 +147,8 @@ async fn scan_folder(
     engine: State<'_, Engine>,
     path: String,
     progress: Channel<Progress>,
+    gentle: Option<bool>,
+    incremental: Option<bool>,
 ) -> Result<Option<Scan>, String> {
     if path.trim().is_empty() {
         return Err("Выбери папку для сканирования.".into());
@@ -107,13 +157,14 @@ async fn scan_folder(
     {
         let mut current = engine.current.lock().map_err(|error| error.to_string())?;
         if current.is_some() {
-            return Err("Сканирование уже запущено.".into());
+            return Err("Дождись завершения сканирования или очистки истории.".into());
         }
         *current = Some(Arc::clone(&cancelled));
     }
     let database = engine.database.clone();
     let result = background(move || {
-        scan::run(&database, Path::new(&path), &cancelled, |update| {
+        let _priority = platform::ScanPriority::enter(gentle.unwrap_or(false));
+        scan::run(&database, Path::new(&path), &cancelled, incremental.unwrap_or(false), |update| {
             let _ = progress.send(update);
         })
         .map_err(|error| error.to_string())
@@ -448,6 +499,7 @@ fn main() {
             app.manage(Engine {
                 database,
                 current: Mutex::new(None),
+                searches: Mutex::new(HashMap::new()),
                 catalog: Mutex::new(apps::Catalog::default()),
                 games: Mutex::new(Vec::new()),
                 measuring: Mutex::new(None),
@@ -459,7 +511,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_drives,
             scan_history,
+            clear_scan_history,
             search_reports,
+            stream_search_reports,
+            cancel_report_search,
+            map_branches,
             protected_folders,
             set_protected_folder,
             cleanup_journal,

@@ -36,6 +36,18 @@ pub struct Scan {
     pub duration_ms: u64,
     pub free_bytes: Option<u64>,
     pub reused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timings: Option<ScanTimings>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanTimings {
+    pub index_ms: u64,
+    pub commit_ms: u64,
+    pub reused_folders: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usn_available: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -67,6 +79,12 @@ pub struct FolderView {
     pub breadcrumbs: Vec<Entry>,
     pub items: Vec<Entry>,
     pub matching: usize,
+}
+
+#[derive(Serialize)]
+pub struct MapBranch {
+    pub entry: Entry,
+    pub children: Vec<MapBranch>,
 }
 
 #[derive(Serialize)]

@@ -2,7 +2,10 @@ import { ArrowUpRight, FolderOpen, Gamepad2, RefreshCw, Search } from "lucide-re
 import { useEffect, useState } from "react";
 import { api, demoLibrary, desktop, driveLabel, size, type LibraryGame } from "./data";
 
-const launcherName = { steam: "Steam", epic: "Epic Games" };
+const launcherName: Record<LibraryGame["launcher"], string> = {
+  steam: "Steam", epic: "Epic Games", minecraft: "Minecraft", hoyo: "HoYoPlay",
+  riot: "Riot Games", "battle-net": "Battle.net",
+};
 const gameBytes = (game: LibraryGame) => game.report?.bytes ?? game.reportedBytes;
 
 export function GameLibrary({ onInspect, scanBusy, revision }: {
@@ -42,7 +45,7 @@ export function GameLibrary({ onInspect, scanBusy, revision }: {
 
   return (
     <main className="main tools-main">
-      <div className="page-heading"><div><h1>Игровые библиотеки</h1><p>Установки из Steam и Epic Games</p></div></div>
+      <div className="page-heading"><div><h1>Игровые библиотеки</h1><p>Установленные игры и папки игровых данных</p></div></div>
       {(actionError || loaded?.error) && <p className="notice" role="status">{actionError || loaded?.error}</p>}
       <section className="panel game-catalog" aria-busy={busy}>
         <div className="tool-toolbar">
@@ -51,14 +54,15 @@ export function GameLibrary({ onInspect, scanBusy, revision }: {
           </label>
           <label className="sort-select"><span className="sr-only">Лаунчер</span>
             <select value={source} onChange={(event) => setSource(event.target.value as typeof source)}>
-              <option value="all">Все лаунчеры</option><option value="steam">Steam</option><option value="epic">Epic Games</option>
+              <option value="all">Все источники</option>
+              {Object.entries(launcherName).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
             </select>
           </label>
           {desktop && <button type="button" className="icon-button" aria-label="Обновить список игр" disabled={busy}
             onClick={() => { setActionError(null); setRequest((value) => value + 1); }}><RefreshCw size={17} /></button>}
         </div>
         {busy && <p className="tool-empty quiet" role="status">Читаю игровые библиотеки…</p>}
-        {!busy && !items.length && <p className="tool-empty quiet">{query || source !== "all" ? "По этим фильтрам игр нет" : "Установки Steam и Epic Games не найдены"}</p>}
+        {!busy && !items.length && <p className="tool-empty quiet">{query || source !== "all" ? "По этим фильтрам игр нет" : "Поддерживаемые установки игр не найдены"}</p>}
         <ul className="game-library" aria-label="Установленные игры">
           {items.map((game) => {
             const bytes = gameBytes(game);
@@ -76,8 +80,9 @@ export function GameLibrary({ onInspect, scanBusy, revision }: {
                     {game.report ? "К отчёту" : "Сканировать"}
                   </button>
                   <button type="button" className="icon-button" title="Открыть папку" aria-label={`Открыть папку ${game.name}`} onClick={() => void open(game, false)}><FolderOpen size={16} /></button>
-                  <button type="button" className="icon-button" title={`Открыть ${launcherName[game.launcher]}`} aria-label={`Открыть ${launcherName[game.launcher]} для ${game.name}`}
-                    onClick={() => void open(game, true)}><ArrowUpRight size={16} /></button>
+                  {(game.launcher === "steam" || game.launcher === "epic") &&
+                    <button type="button" className="icon-button" title={`Открыть ${launcherName[game.launcher]}`} aria-label={`Открыть ${launcherName[game.launcher]} для ${game.name}`}
+                      onClick={() => void open(game, true)}><ArrowUpRight size={16} /></button>}
                 </div>
               </div>
               {bytes !== null && largest > 0 && <span className="game-capacity" aria-hidden="true"><i style={{ width: `${bytes / largest * 100}%` }} /></span>}

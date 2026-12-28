@@ -94,6 +94,50 @@ impl<'db, 'rows> Writer<'db, 'rows> {
         Ok(None)
     }
 
+    #[cfg(windows)]
+    pub fn position(&self) -> i64 { self.count }
+
+    #[cfg(windows)]
+    pub fn copy_subtree(&mut self, first: i64, end: i64, old_parent: i64, parent: i64,
+        cancelled: &std::sync::atomic::AtomicBool) -> rusqlite::Result<bool> {
+        use std::sync::atomic::Ordering;
+        let previous = self.previous.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let count = end - first;
+        if self.count == first && parent == old_parent {
+            if let Some(rows) = self.existing.as_mut() {
+                for id in previous.root_id + first..previous.root_id + end {
+                    if id % 512 == 0 && cancelled.load(Ordering::Relaxed) { return Ok(false); }
+                    if rows.next()?.map(|row| row.get::<_, i64>(0)).transpose()? != Some(id) {
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
+                }
+                self.count += count;
+                return Ok(true);
+            }
+        }
+        let index = self.count;
+        let db = self.db;
+        let output = self.destination()?;
+        let first = previous.root_id + first;
+        let shifted = output.root_id + index - first;
+        let mut copy = db.prepare_cached("INSERT INTO entries
+            (id, scan_id, parent_id, name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared)
+            SELECT id + ?1, ?2, CASE WHEN id = ?3 THEN ?4 ELSE parent_id + ?1 END,
+                name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared
+            FROM entries NOT INDEXED WHERE id >= ?5 AND id < ?6 AND scan_id = ?7 ORDER BY id")?;
+        let end = first + count;
+        let mut start = first;
+        while start < end {
+            if cancelled.load(Ordering::Relaxed) { return Ok(false); }
+            let next = (start + 8192).min(end);
+            let copied = copy.execute(params![shifted, output.scan_id, first, output.root_id + parent, start, next, previous.id])?;
+            if copied as i64 != next - start { return Err(rusqlite::Error::QueryReturnedNoRows); }
+            start = next;
+        }
+        self.count += count;
+        Ok(true)
+    }
+
     pub fn ids(&mut self) -> rusqlite::Result<(i64, i64)> {
         let output = self.destination()?;
         Ok((output.scan_id, output.root_id))
@@ -102,8 +146,9 @@ impl<'db, 'rows> Writer<'db, 'rows> {
     fn destination(&mut self) -> rusqlite::Result<&mut Destination<'db>> {
         if self.destination.is_none() {
             self.existing = None;
-            let scan_id = self.db.prepare("INSERT INTO scans (root, created_at, source) VALUES (?1, ?2, ?3)")?
-                .insert(params![self.root, self.created_at, self.source])?;
+            let scan_id = crate::store::next_scan_id(self.db)?;
+            self.db.execute("INSERT INTO scans (id, root, created_at, source) VALUES (?1, ?2, ?3, ?4)",
+                params![scan_id, self.root, self.created_at, self.source])?;
             let root_id: i64 = self.db.query_row("SELECT coalesce(max(id), 0) + 1 FROM entries", [], |row| row.get(0))?;
             // The entries already read matched the old report exactly. Copy them in one statement
             // and keep their tree positions so that open folders can still receive updated totals.

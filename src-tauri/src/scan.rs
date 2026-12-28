@@ -1,13 +1,15 @@
 use crate::{
     classify::{classify, Rule, CLOUD, OTHER},
-    model::{Progress, Scan},
+    model::{Progress, Scan, ScanTimings},
     platform::{self, display_path},
     store,
 };
 use rusqlite::{params, TransactionBehavior};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::{self, ReadDir},
+    ffi::OsString,
+    fs::{self, Metadata, ReadDir},
+    io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,32 +17,146 @@ use std::{
 
 mod snapshot;
 use snapshot::{Record, Size, Writer};
+#[cfg(windows)]
+mod incremental;
+
+enum Walk {
+    Finished(Option<Scan>),
+    #[cfg(windows)]
+    RetryFull,
+}
 
 struct Folder {
     id: i64,
     path: PathBuf,
-    children: ReadDir,
+    children: Children,
     rule: Rule,
     size: Size,
     old_size: Option<Size>,
     #[cfg(windows)]
-    allocations: platform::DirectoryUsage,
+    checkpoint: Option<incremental::Directory>,
+}
+
+enum Children {
+    Ordinary(ReadDir),
+    #[cfg(windows)]
+    Ntfs(platform::NtfsDirectory),
+}
+
+enum Child {
+    Ordinary(fs::DirEntry),
+    #[cfg(windows)]
+    Ntfs(platform::NativeEntry),
+}
+
+enum ChildInfo {
+    Skip,
+    Directory,
+    File { logical: u64, offline: bool, usage: platform::Usage },
+}
+
+impl Children {
+    fn open(path: &Path, volume: Option<u32>) -> io::Result<Self> {
+        #[cfg(windows)]
+        if let Some(entries) = volume.and_then(|serial| platform::read_ntfs_directory(path, serial)) {
+            return Ok(Self::Ntfs(entries));
+        }
+        #[cfg(not(windows))]
+        let _ = volume;
+        fs::read_dir(path).map(Self::Ordinary)
+    }
+
+    fn next(&mut self) -> Option<io::Result<Child>> {
+        match self {
+            Self::Ordinary(children) => children.next().map(|entry| entry.map(Child::Ordinary)),
+            #[cfg(windows)]
+            Self::Ntfs(children) => children.next().map(|entry| entry.map(Child::Ntfs)),
+        }
+    }
+
+    #[cfg(windows)]
+    fn reference(&self) -> Option<u64> {
+        match self {
+            Self::Ntfs(entries) => entries.reference(),
+            Self::Ordinary(_) => None,
+        }
+    }
+}
+
+impl Child {
+    #[cfg(windows)]
+    fn reference(&self) -> Option<u64> {
+        match self {
+            Self::Ntfs(entry) => (entry.reference != 0 && !entry.needs_metadata).then_some(entry.reference),
+            Self::Ordinary(_) => None,
+        }
+    }
+
+    fn name(&mut self) -> OsString {
+        match self {
+            Self::Ordinary(entry) => entry.file_name(),
+            #[cfg(windows)]
+            Self::Ntfs(entry) => std::mem::take(&mut entry.name),
+        }
+    }
+
+    fn info(self, path: &Path, root: &Metadata) -> ChildInfo {
+        let metadata = match self {
+            Self::Ordinary(entry) => entry.metadata(),
+            #[cfg(windows)]
+            Self::Ntfs(entry) if entry.needs_metadata => path.symlink_metadata(),
+            #[cfg(windows)]
+            Self::Ntfs(entry) => {
+                if entry.directory { return ChildInfo::Directory; }
+                return ChildInfo::File { logical: entry.logical, offline: entry.offline,
+                    usage: entry.usage.unwrap_or_else(offline_usage) };
+            }
+        };
+        let Ok(metadata) = metadata else { return ChildInfo::Skip; };
+        if platform::boundary(root, &metadata) { return ChildInfo::Skip; }
+        if metadata.is_dir() { return ChildInfo::Directory; }
+        if !metadata.is_file() { return ChildInfo::Skip; }
+        let offline = platform::offline(&metadata);
+        let usage = if offline { offline_usage() } else { platform::usage(path, &metadata) };
+        ChildInfo::File { logical: metadata.len(), offline, usage }
+    }
+}
+
+fn offline_usage() -> platform::Usage {
+    platform::Usage { bytes: 0, identity: None, estimated: true }
 }
 
 pub fn run(
     database: &Path,
     root: &Path,
     cancelled: &AtomicBool,
+    use_usn: bool,
     on_progress: impl Fn(Progress),
 ) -> Result<Option<Scan>, Box<dyn std::error::Error>> {
     let started = Instant::now();
+    let result = walk(database, root, cancelled, use_usn, true, &on_progress, started)?;
+    match result {
+        Walk::Finished(report) => Ok(report),
+        #[cfg(windows)]
+        Walk::RetryFull => match walk(database, root, cancelled, use_usn, false, &on_progress, started)? {
+            Walk::Finished(report) => Ok(report),
+            Walk::RetryFull => unreachable!("a full walk does not reuse subtrees"),
+        },
+    }
+}
+
+fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, allow_reuse: bool,
+    on_progress: &impl Fn(Progress), started: Instant) -> Result<Walk, Box<dyn std::error::Error>> {
+    if cancelled.load(Ordering::Relaxed) { return Ok(Walk::Finished(None)); }
     let source = std::path::absolute(root)?;
     let root = source
         .canonicalize()
         .map_err(|error| format!("Не удалось открыть выбранную папку: {error}"))?;
-    let children =
-        fs::read_dir(&root).map_err(|error| format!("Не удалось прочитать папку: {error}"))?;
     let root_metadata = root.metadata()?;
+    #[cfg(windows)]
+    let volume = platform::ntfs_volume(&root);
+    #[cfg(not(windows))]
+    let volume = None;
     let index = database.canonicalize()?;
     let index_path = display_path(&index);
     let cleanup_path = display_path(&index.with_file_name("cleanup.sqlite3"));
@@ -55,6 +171,15 @@ pub fn run(
     let mut connection = store::connect(database)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let previous = store::previous_scan(&transaction, &root_text, &source_text)?;
+    #[cfg(windows)]
+    let mut incremental = if use_usn {
+        volume.and_then(|serial| incremental::Incremental::open(&transaction, &root, serial, previous.as_ref(), allow_reuse, cancelled))
+    } else { None };
+    #[cfg(not(windows))]
+    let _ = (use_usn, allow_reuse);
+    if cancelled.load(Ordering::Relaxed) { return Ok(Walk::Finished(None)); }
+    let indexing = Instant::now();
+    let children = Children::open(&root, volume).map_err(|error| format!("Не удалось прочитать папку: {error}"))?;
     // The rowid range streams the old tree in scan order without sorting its entries.
     let mut previous_entries = transaction.prepare("SELECT id, parent_id, name, name_key, path,
         directory, bytes, logical_bytes, rule, category, estimated, shared
@@ -72,12 +197,12 @@ pub fn run(
     let mut roots = vec![Folder {
         id: root_id,
         path: root,
+        #[cfg(windows)]
+        checkpoint: incremental.as_ref().map(|_| incremental::Directory::new(root_id, None, children.reference())),
         children,
         rule: root_rule,
         size: Size::default(),
         old_size,
-        #[cfg(windows)]
-        allocations: platform::DirectoryUsage::default(),
     }];
     let mut progress = Progress {
         folders: 1,
@@ -86,14 +211,14 @@ pub fn run(
     };
     on_progress(progress.clone());
     let mut last_update = Instant::now();
-    let mut category_totals = BTreeMap::<&str, u64>::new();
+    let mut category_totals = BTreeMap::<String, u64>::new();
     let mut seen_links = HashSet::new();
     let mut logical_bytes = 0u64;
     let mut estimated_files = 0u64;
 
     while let Some(folder) = roots.last_mut() {
         if cancelled.load(Ordering::Relaxed) {
-            return Ok(None);
+            return Ok(Walk::Finished(None));
         }
         if last_update.elapsed() >= Duration::from_millis(120) {
             progress.current_path = display_path(&folder.path);
@@ -108,22 +233,28 @@ pub fn run(
                 parent.size.logical += finished.size.logical;
                 parent.size.estimated |= finished.size.estimated;
             }
+            #[cfg(windows)]
+            if let (Some(mut directory), Some(index)) = (finished.checkpoint, incremental.as_mut()) {
+                directory.end = snapshot.position();
+                directory.summary.bytes = finished.size.bytes;
+                directory.summary.logical = finished.size.logical;
+                if let Some(parent) = roots.last_mut().and_then(|parent| parent.checkpoint.as_mut()) {
+                    parent.child(&directory.summary, directory.safe);
+                }
+                index.finish_folder(directory);
+            }
             continue;
         };
-        let Ok(next) = next else {
+        let Ok(mut next) = next else {
             progress.skipped += 1;
+            #[cfg(windows)]
+            if let Some(directory) = folder.checkpoint.as_mut() { directory.safe = false; }
             continue;
         };
-        let Ok(metadata) = next.metadata() else {
-            progress.skipped += 1;
-            continue;
-        };
-        if platform::boundary(&root_metadata, &metadata) {
-            progress.skipped += 1;
-            continue;
-        }
-        let path = next.path();
-        let filename = next.file_name();
+        #[cfg(windows)]
+        let reference = next.reference();
+        let filename = next.name();
+        let path = folder.path.join(&filename);
         let name = filename.to_string_lossy();
         if matches!(
             name.as_ref(),
@@ -136,12 +267,44 @@ pub fn run(
             }
         }
         let key = name.to_lowercase();
-        let directory = metadata.is_dir();
+        let info = next.info(&path, &root_metadata);
+        if matches!(info, ChildInfo::Skip) {
+            progress.skipped += 1;
+            #[cfg(windows)]
+            if let Some(directory) = folder.checkpoint.as_mut() { directory.safe = false; }
+            continue;
+        }
+        let directory = matches!(info, ChildInfo::Directory);
         let rule = classify(&path, &key, directory, folder.rule);
         let parent_id = folder.id;
         if directory {
-            let Ok(children) = fs::read_dir(&path) else {
+            #[cfg(windows)]
+            if let (Some(index), Some(previous)) = (incremental.as_mut(), previous.as_ref()) {
+                if let Some(cached) = index.candidate(&transaction, previous, &path, reference) {
+                    let first = snapshot.position();
+                    let recorded_parent = cached.parent.expect("the root itself is never copied");
+                    if !snapshot.copy_subtree(cached.first, cached.end, recorded_parent, parent_id, cancelled)? {
+                        return Ok(Walk::Finished(None));
+                    }
+                    let totals = &cached.summary;
+                    folder.size.bytes += totals.bytes;
+                    folder.size.logical += totals.logical;
+                    progress.folders += totals.folders;
+                    progress.files += totals.files;
+                    progress.bytes += totals.bytes;
+                    logical_bytes += totals.logical;
+                    for (category, bytes) in &totals.categories {
+                        add_category(&mut category_totals, category, *bytes);
+                    }
+                    if let Some(parent) = folder.checkpoint.as_mut() { parent.child(totals, true); }
+                    index.copied(&cached, first, parent_id);
+                    continue;
+                }
+            }
+            let Ok(children) = Children::open(&path, volume) else {
                 progress.skipped += 1;
+                #[cfg(windows)]
+                if let Some(directory) = folder.checkpoint.as_mut() { directory.safe = false; }
                 continue;
             };
             let (id, old_size) = snapshot.entry(Record {
@@ -151,40 +314,30 @@ pub fn run(
             roots.push(Folder {
                 id,
                 path,
+                #[cfg(windows)]
+                checkpoint: incremental.as_ref().map(|_| incremental::Directory::new(id, Some(parent_id), children.reference())),
                 children,
                 rule,
                 size: Size::default(),
                 old_size,
-                #[cfg(windows)]
-                allocations: platform::DirectoryUsage::default(),
             });
             progress.folders += 1;
             continue;
         }
-        if !metadata.is_file() {
-            progress.skipped += 1;
-            continue;
-        }
-        let offline = platform::offline(&metadata);
-        let rule = if offline { CLOUD } else { rule };
-        let usage = if offline {
-            platform::Usage {
-                bytes: 0,
-                identity: None,
-                estimated: true,
-            }
+        let ChildInfo::File { logical, offline, usage } = info else { continue; };
+        #[cfg(windows)]
+        let (logical, usage, verified) = if offline {
+            (logical, usage, false)
         } else {
-            #[cfg(windows)]
-            let allocation = folder.allocations.file(&folder.path, &filename, &metadata);
-            #[cfg(not(windows))]
-            let allocation = None;
-            allocation.unwrap_or_else(|| platform::usage(&path, &metadata))
+            let verify = folder.id != 0 && folder.checkpoint.as_ref().is_some_and(|directory| directory.safe);
+            incremental.as_ref().and_then(|index| index.probe(&path, &usage, verify))
+                .unwrap_or((logical, usage, false))
         };
+        let rule = if offline { CLOUD } else { rule };
         let shared = usage
             .identity
             .is_some_and(|identity| !seen_links.insert(identity));
         let bytes = if shared { 0 } else { usage.bytes };
-        let logical = metadata.len();
         snapshot.entry(Record {
             parent: Some(parent_id), name: &name, key: &key, path: &display_path(&path), directory: false,
             rule, size: Size { bytes, logical, estimated: usage.estimated }, shared,
@@ -196,14 +349,42 @@ pub fn run(
         progress.bytes += bytes;
         logical_bytes += logical;
         estimated_files += u64::from(usage.estimated);
-        *category_totals.entry(rule.category).or_default() += bytes;
+        add_category(&mut category_totals, rule.category, bytes);
+        #[cfg(windows)]
+        if let Some(checkpoint) = folder.checkpoint.as_mut() {
+            checkpoint.file(rule.category, bytes, verified && !shared);
+        }
     }
     if cancelled.load(Ordering::Relaxed) {
-        return Ok(None);
+        return Ok(Walk::Finished(None));
     }
-    if let Some(reused) = snapshot.reused(progress.skipped)? {
+    #[cfg(windows)]
+    if incremental.as_ref().is_some_and(|index| !index.still_valid(cancelled)) {
+        return Ok(if cancelled.load(Ordering::Relaxed) { Walk::Finished(None) } else { Walk::RetryFull });
+    }
+    let index_ms = indexing.elapsed().as_millis() as u64;
+    let commit = Instant::now();
+    #[cfg(windows)]
+    let reused_folders = incremental.as_ref().map_or(0, |index| index.reused_folders);
+    #[cfg(not(windows))]
+    let reused_folders = 0;
+    #[cfg(windows)]
+    let usn_available = use_usn.then_some(incremental.is_some());
+    #[cfg(not(windows))]
+    let usn_available = use_usn.then_some(false);
+    if let Some(mut reused) = snapshot.reused(progress.skipped)? {
+        #[cfg(windows)]
+        if let Some(index) = incremental {
+            drop(snapshot);
+            drop(previous_entries);
+            index.save(&transaction, reused.id)?;
+            if cancelled.load(Ordering::Relaxed) { return Ok(Walk::Finished(None)); }
+            transaction.commit()?;
+        }
+        reused.duration_ms = started.elapsed().as_millis() as u64;
+        reused.timings = Some(ScanTimings { index_ms, commit_ms: commit.elapsed().as_millis() as u64, reused_folders, usn_available });
         on_progress(progress);
-        return Ok(Some(reused));
+        return Ok(Walk::Finished(Some(reused)));
     }
     let (scan_id, root_id) = snapshot.ids()?;
     drop(snapshot);
@@ -236,12 +417,15 @@ pub fn run(
         "DELETE FROM scans WHERE id IN (SELECT id FROM scans ORDER BY id DESC LIMIT -1 OFFSET ?1)",
         [store::HISTORY_LIMIT],
     )?;
+    #[cfg(windows)]
+    if let Some(index) = incremental { index.save(&transaction, scan_id)?; }
+    if cancelled.load(Ordering::Relaxed) { return Ok(Walk::Finished(None)); }
     transaction.commit()?;
     if pruned > 0 {
         let _ = connection.execute_batch("PRAGMA incremental_vacuum;");
     }
     on_progress(progress.clone());
-    Ok(Some(Scan {
+    Ok(Walk::Finished(Some(Scan {
         id: scan_id,
         root_id,
         root: root_text,
@@ -253,16 +437,145 @@ pub fn run(
         logical_bytes,
         skipped: progress.skipped,
         estimated_files,
-        duration_ms,
+        duration_ms: started.elapsed().as_millis() as u64,
         free_bytes,
         reused: false,
-    }))
+        timings: Some(ScanTimings { index_ms, commit_ms: commit.elapsed().as_millis() as u64, reused_folders, usn_available }),
+    })))
+}
+
+fn add_category(totals: &mut BTreeMap<String, u64>, category: &str, bytes: u64) {
+    if let Some(total) = totals.get_mut(category) { *total += bytes; }
+    else { totals.insert(category.to_owned(), bytes); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[cfg(windows)]
+    #[test]
+    fn ntfs_usn_reuses_clean_folders_and_rechecks_open_writers() {
+        use std::{fs::OpenOptions, io::Write};
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+
+        let fixture = Fixture(std::env::temp_dir().join(format!("disk-inspector-journal-{}", std::process::id())));
+        let root = fixture.0.join("scope");
+        let dirty = root.join("media").join("recent");
+        let clean = root.join("media").join("older");
+        let archive = root.join("archives");
+        for folder in [&dirty, &clean, &archive] { fs::create_dir_all(folder).unwrap(); }
+        let dirty_file = dirty.join("recent.bin");
+        let archive_file = archive.join("archive.zip");
+        fs::write(&dirty_file, vec![1; 8192]).unwrap();
+        fs::write(clean.join("older.bin"), vec![2; 8192]).unwrap();
+        fs::write(&archive_file, vec![3; 8192]).unwrap();
+        let database = fixture.0.join("index.sqlite3");
+        store::initialize(&database).unwrap();
+        let scan = |use_usn| run(&database, &root, &AtomicBool::new(false), use_usn, |_| {}).unwrap().unwrap();
+        let first = scan(true);
+        let Some(true) = first.timings.as_ref().and_then(|timings| timings.usn_available) else {
+            assert_eq!(first.logical_bytes, 24576);
+            assert!(std::env::var_os("DISK_INSPECTOR_REQUIRE_USN").is_none(), "test volume journal must be readable");
+            eprintln!("USN unavailable: verified the ordinary scan fallback");
+            return;
+        };
+        let repeat = scan(true);
+        assert!(repeat.reused && repeat.timings.unwrap().reused_folders >= 2);
+
+        fs::write(&dirty_file, vec![4; 16384]).unwrap();
+        let changed = scan(true);
+        assert_eq!(changed.logical_bytes, 32768);
+        assert!(changed.id > repeat.id && changed.timings.unwrap().reused_folders >= 2);
+        let db = store::connect(&database).unwrap();
+        let totals: u64 = db.query_row("SELECT sum(bytes) FROM totals WHERE scan_id=?1", [changed.id], |row| row.get(0)).unwrap();
+        assert_eq!(totals, changed.bytes);
+        let matches_full = scan(false);
+        assert!(matches_full.reused && matches_full.id == changed.id);
+
+        // DATA_EXTEND can be emitted only once while this handle stays open.
+        let mut writer = OpenOptions::new().append(true).open(&archive_file).unwrap();
+        writer.write_all(&[5; 8192]).unwrap();
+        writer.flush().unwrap();
+        let open = scan(true);
+        assert_eq!(open.logical_bytes, 40960);
+        writer.write_all(&[6; 8192]).unwrap();
+        writer.flush().unwrap();
+        let still_open = scan(true);
+        assert_eq!(still_open.logical_bytes, 49152);
+        assert!(still_open.id > open.id);
+        assert!(still_open.timings.unwrap().reused_folders > 0);
+        drop(writer);
+
+        let moving = fixture.0.join("outside.bin");
+        fs::write(&moving, vec![7; 8192]).unwrap();
+        let writer = OpenOptions::new().append(true).open(&moving).unwrap();
+        let outside = fixture.0.join("outside-renamed.bin");
+        fs::rename(&moving, &outside).unwrap();
+        fs::rename(&outside, clean.join("moved-in.bin")).unwrap();
+        let moved = scan(true);
+        assert_eq!(moved.logical_bytes, 57344);
+        drop(writer);
+
+        let edited = AtomicBool::new(false);
+        let raced = run(&database, &root, &AtomicBool::new(false), true, |_| {
+            if !edited.swap(true, Ordering::Relaxed) {
+                fs::write(clean.join("older.bin"), vec![8; 16384]).unwrap();
+            }
+        }).unwrap().unwrap();
+        assert_eq!(raced.logical_bytes, 65536);
+
+        db.execute("UPDATE scan_usn SET payload = ?1 WHERE scan_id = ?2", rusqlite::params![b"{}".as_slice(), raced.id]).unwrap();
+        fs::rename(&dirty_file, dirty.join("same-size-rename.bin")).unwrap();
+        let renamed = scan(true);
+        assert_eq!(renamed.logical_bytes, 65536);
+        assert!(renamed.id > raced.id && renamed.timings.as_ref().unwrap().reused_folders == 0);
+        assert!(store::search_reports(&database, "same-size-rename", 10).unwrap().iter().any(|hit| hit.scan_id == renamed.id));
+        fs::hard_link(&archive_file, dirty.join("archive-alias.zip")).unwrap();
+        let linked = scan(true);
+        let full = scan(false);
+        assert_eq!((linked.bytes, linked.logical_bytes), (full.bytes, full.logical_bytes));
+        assert!(full.reused);
+
+        let aborted = run(&database, &root, &AtomicBool::new(true), true, |_| {}).unwrap();
+        assert!(aborted.is_none());
+        assert_eq!(store::history(&database).unwrap()[0].id, linked.id);
+        eprintln!("Native USN verified: subtree reuse, live writer, invalid checkpoint, rename, hard link and cancellation");
+    }
+
+    #[test]
+    fn streams_search_and_clears_reports_without_reusing_ids() {
+        let base = std::env::temp_dir().join(format!("disk-inspector-history-{}", std::process::id()));
+        let root = base.join("fixture");
+        fs::create_dir_all(root.join("inside")).unwrap();
+        fs::write(root.join("test-root.txt"), [1; 8192]).unwrap();
+        fs::write(root.join("inside").join("test-nested.txt"), [2; 8192]).unwrap();
+        let database = base.join("index.sqlite3");
+        store::initialize(&database).unwrap();
+        let scan = |root: &Path| run(&database, root, &AtomicBool::new(false), false, |_| {}).unwrap().unwrap();
+        let first = scan(&root);
+        let second = scan(&root.join("inside"));
+        let tree = store::map_branches(&database, first.id, first.root_id).unwrap();
+        assert!(tree.iter().any(|branch| branch.entry.name == "inside"
+            && branch.children.iter().any(|child| child.entry.name == "test-nested.txt")));
+
+        let mut batches = Vec::new();
+        store::stream_search(&database, "TEST", 301, std::sync::Arc::new(AtomicBool::new(false)),
+            |hits| { batches.push(hits); true }).unwrap();
+        assert_eq!(batches[0].len(), 1);
+        assert_eq!(batches[0][0].scan_id, second.id);
+        assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 2);
+        assert_eq!(store::clear_history(&database).unwrap(), 2);
+        assert!(store::history(&database).unwrap().is_empty());
+        assert!(store::map_branches(&database, first.id, first.root_id).unwrap().is_empty());
+        assert!(scan(&root).id > second.id);
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn reuses_exact_report_and_saves_changes_even_when_the_total_stays_the_same() {
@@ -274,7 +587,7 @@ mod tests {
         store::initialize(&database).unwrap();
         fs::write(child.join("first.bin"), vec![3; 4096]).unwrap();
         fs::write(child.join("empty.bin"), []).unwrap();
-        let scan = || run(&database, &root, &AtomicBool::new(false), |_| {}).unwrap().unwrap();
+        let scan = || run(&database, &root, &AtomicBool::new(false), false, |_| {}).unwrap().unwrap();
 
         let initial = scan();
         let unchanged = scan();
@@ -312,11 +625,11 @@ mod tests {
         std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
         let database = base.join("scan.sqlite3");
         store::initialize(&database).unwrap();
-        let aborted = run(&database, &root, &AtomicBool::new(true), |_| {}).unwrap();
+        let aborted = run(&database, &root, &AtomicBool::new(true), false, |_| {}).unwrap();
         assert!(aborted.is_none());
         assert!(store::history(&database).unwrap().is_empty());
 
-        let scan = run(&database, &root, &AtomicBool::new(false), |_| {})
+        let scan = run(&database, &root, &AtomicBool::new(false), false, |_| {})
             .unwrap()
             .unwrap();
         assert_eq!((scan.files, scan.folders), (3, 2));
@@ -351,7 +664,7 @@ mod tests {
         fs::write(first.join("gone.bin"), vec![4; 8192]).unwrap();
         fs::write(second.join("stable.bin"), vec![5; 4096]).unwrap();
         let scan = |root: &Path| {
-            run(&database, root, &AtomicBool::new(false), |_| {})
+            run(&database, root, &AtomicBool::new(false), false, |_| {})
                 .unwrap()
                 .unwrap()
         };

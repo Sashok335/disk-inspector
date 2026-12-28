@@ -2,6 +2,9 @@ use crate::{model::IndexedFolder, platform};
 use serde::Serialize;
 use std::path::Path;
 
+#[cfg(windows)]
+mod local;
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Game {
@@ -19,11 +22,15 @@ pub fn discover(database: &Path) -> Result<Vec<Game>, String> {
         use crate::store;
         let mut games = windows::discover();
         let db = store::connect(database).map_err(|error| error.to_string())?;
+        let scan_ids = store::recent_scan_ids(&db).map_err(|error| error.to_string())?;
         let mut lookup = db.prepare("SELECT scan_id, id, bytes, estimated FROM entries
-            WHERE path = ?1 COLLATE NOCASE AND directory = 1 ORDER BY scan_id DESC LIMIT 1")
+            WHERE scan_id = ?1 AND path = ?2 COLLATE NOCASE AND directory = 1 LIMIT 1")
             .map_err(|error| error.to_string())?;
         for game in &mut games {
-            game.report = store::indexed_folder(&mut lookup, &game.path).map_err(|error| error.to_string())?;
+            for id in &scan_ids {
+                game.report = store::indexed_folder(&mut lookup, *id, &game.path).map_err(|error| error.to_string())?;
+                if game.report.is_some() { break; }
+            }
         }
         games.sort_by_cached_key(|game| (game.name.to_lowercase(), game.id.clone()));
         Ok(games)
@@ -52,7 +59,7 @@ mod windows {
 
     const MAX_MANIFEST: u64 = 4 * 1024 * 1024;
 
-    fn read(path: &Path) -> Option<String> {
+    pub(super) fn read(path: &Path) -> Option<String> {
         let mut text = String::new();
         fs::File::open(path).ok()?.take(MAX_MANIFEST + 1).read_to_string(&mut text).ok()?;
         (text.len() as u64 <= MAX_MANIFEST).then_some(text)
@@ -65,7 +72,7 @@ mod windows {
             .map(|entry| entry.path())
     }
 
-    fn local_path(path: &Path) -> bool {
+    pub(super) fn local_path(path: &Path) -> bool {
         path.is_absolute() && matches!(path.components().next(), Some(Component::Prefix(prefix))
             if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
     }
@@ -127,7 +134,7 @@ mod windows {
             field("SizeOnDisk").and_then(|bytes| bytes.parse().ok()))
     }
 
-    fn candidate(id: String, name: &str, launcher: &'static str, path: &Path, bytes: Option<u64>) -> Option<Game> {
+    pub(super) fn candidate(id: String, name: &str, launcher: &'static str, path: &Path, bytes: Option<u64>) -> Option<Game> {
         if !local_path(path) || name.trim().is_empty() { return None; }
         let path = path.canonicalize().ok()?;
         if !local_path(&path) || !path.is_dir() { return None; }
@@ -176,6 +183,9 @@ mod windows {
             let manifests = PathBuf::from(program_data).join(r"Epic\EpicGamesLauncher\Data\Manifests");
             games.extend(records(&manifests, "item").filter_map(|file| epic_manifest(&file)));
         }
+        let manifest_paths: HashSet<_> = games.iter().map(|game| game.path.to_lowercase()).collect();
+        games.extend(super::local::discover().into_iter()
+            .filter(|game| !manifest_paths.contains(&game.path.to_lowercase())));
         // Keep separate installations of the same game, while coalescing aliases of one folder.
         let mut seen = HashSet::new();
         games.retain(|game| seen.insert((game.id.clone(), game.path.to_lowercase())));

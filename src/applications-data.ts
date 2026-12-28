@@ -18,7 +18,7 @@ export type InstalledApp = {
 };
 export type Catalog = { apps: InstalledApp[]; warning: string | null };
 export type LocationSize = { path: string; bytes: number | null; partial: boolean };
-export type AppSize = { id: string; bytes: number | null; partial: boolean; locations: LocationSize[] };
+export type AppSize = { id: string; bytes: number | null; partial: boolean; locations: LocationSize[]; measuredAt?: number; signature?: string };
 export type MeasureUpdate = { current: string; completed: number; total: number; result: AppSize | null };
 export type Removal = { status: "removed" | "pending" | "restart" | "cancelled"; message: string };
 export type Owner = { app: InstalledApp; location: AppLocation; key: string };

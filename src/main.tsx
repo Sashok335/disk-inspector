@@ -14,6 +14,7 @@ import {
   type Progress, type Scan,
 } from "./data";
 import { Treemap } from "./Treemap";
+import { SunburstMap } from "./Sunburst";
 import { StorageOverview } from "./StorageOverview";
 import { Inspector, ObjectDrawer } from "./Inspector";
 import { Appearance, useAppearance } from "./Appearance";
@@ -80,6 +81,11 @@ function App() {
   const [refreshingDrives, setRefreshingDrives] = useState(false);
   const driveRequest = useRef(false);
   const [history, setHistory] = useState<Scan[]>([]);
+  const [lastRun, setLastRun] = useState<Scan | null>(null);
+  const historyDialog = useRef<HTMLDialogElement>(null);
+  const clearInFlight = useRef(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const [historyStatus, setHistoryStatus] = useState<{ text: string; error?: boolean } | null>(null);
   const [activeReport, setActiveReport] = useState<Scan | null>(desktop ? null : demoScan);
   const [folderId, setFolderId] = useState(demoScan.rootId);
   const [folderTrail, setFolderTrail] = useState<FolderTrail>({ back: [], forward: [] });
@@ -121,7 +127,7 @@ function App() {
   const [appId, setAppId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const scanInFlight = useRef(false);
-  const application = useApplications(setNotice);
+  const application = useApplications(setNotice, !loadingStorage || tab === "apps", tab === "apps");
   const ownership = useMemo(() => ownerIndex(application.catalog.apps), [application.catalog.apps]);
   const scan = activeReport ?? demoScan;
   const knownReports = desktop ? history : demoHistory;
@@ -305,6 +311,11 @@ function App() {
     else selectEntry(entry);
   }
 
+  function openRingEntry(entry: Entry) {
+    if (!entry.directory && entry.parentId !== null && entry.parentId !== folderId) enter(entry.parentId);
+    openEntry(entry);
+  }
+
   function selectEntry(entry: Entry) {
     setPickedEntry(entry);
     setDrawerOpen(compact);
@@ -333,7 +344,7 @@ function App() {
       setNotice({ text: "Сканирование доступно в приложении Disk Inspector. Здесь открыта демонстрация." });
       return;
     }
-    if (scanInFlight.current) return;
+    if (scanInFlight.current || clearInFlight.current) return;
     scanInFlight.current = true;
     setScanningPath(path);
     setProgress(null);
@@ -346,8 +357,9 @@ function App() {
     const scanView = target.current;
     const visit = folderVisit.current;
     try {
-      const result = await api.scan(path, setProgress);
+      const result = await api.scan(path, setProgress, appearance.scanLoad === "gentle", appearance.incremental);
       if (result) {
+        setLastRun(result);
         const stillFollowing = (target.current === scanView
           || target.current.followLatest && pathKey(target.current.path) === pathKey(path)) && (!fromMap || folderVisit.current === visit);
         setHistory((reports) => reports.some(({ id }) => id === result.id) ? reports : [result, ...reports].slice(0, historyLimit));
@@ -373,6 +385,31 @@ function App() {
     }
   }
 
+  async function clearHistory() {
+    if (!desktop || !history.length || scanInFlight.current || clearInFlight.current || queue.busy) return;
+    clearInFlight.current = true;
+    setClearingHistory(true);
+    setHistoryStatus(null);
+    try {
+      const deleted = await api.clearHistory();
+      setHistory([]);
+      setLastRun(null);
+      setBackgroundScanId(null);
+      setReportBack(null);
+      setRecycled(new Set());
+      showScan(null, target.current.path, true);
+      setHistoryStatus({ text: `История сканов очищена · отчётов удалено: ${count(deleted)}` });
+      setNotice({ text: "История сканов очищена." });
+    } catch (error) {
+      const failure = { text: message(error), error: true };
+      setHistoryStatus(failure);
+      setNotice(failure);
+    } finally {
+      setClearingHistory(false);
+      clearInFlight.current = false;
+    }
+  }
+
   function scanSelectedPath() {
     void (targetPath ? startScan(targetPath) : chooseFolder());
   }
@@ -387,7 +424,7 @@ function App() {
       setNotice({ text: "Выбор папки доступен в приложении Disk Inspector." });
       return;
     }
-    if (picking || busy) return;
+    if (picking || busy || clearInFlight.current) return;
     setPicking(true);
     try {
       const path = await api.pickFolder();
@@ -523,9 +560,11 @@ function App() {
   }).sort((a, b) => b.path.length - a.path.length)[0];
   const isWindows = navigator.userAgent.includes("Windows") || !desktop;
   const scanningSelected = scanningPath !== null && pathKey(scanningPath) === pathKey(targetPath);
-  const elapsed = scan.durationMs < 1000
-    ? `${count(scan.durationMs)} мс`
-    : `${count(Math.round(scan.durationMs / 1000))} с`;
+  const summaryReport = activeReport && (lastRun?.id === activeReport.id ? lastRun : activeReport);
+  const duration = summaryReport?.durationMs ?? 0;
+  const elapsed = duration < 1000
+    ? `${count(duration)} мс`
+    : `${count(Math.round(duration / 1000))} с`;
   const noticeAction = notice?.action;
   const noticePanel = notice && (
     <div className={notice.error ? "notice error" : "notice"} role={notice.error ? "alert" : "status"}>
@@ -704,6 +743,8 @@ function App() {
                   </button>
                 ))}
               </div>
+              <button type="button" className="text-button history-clear" disabled={busy || picking || queue.busy || clearingHistory}
+                onClick={() => historyDialog.current?.showModal()}><Trash2 size={14} aria-hidden="true" /> Очистить историю</button>
             </details>}
             </>}
           </div>
@@ -719,7 +760,18 @@ function App() {
             onOpen={openResult} identify={(path) => findOwner(ownership, path)?.app.name} />
         </div>}
         {tab === "settings" ? (
-          <Appearance {...appearance}><ProtectionSettings protection={protection} disabled={queue.busy} /></Appearance>
+          <Appearance {...appearance}>
+            {desktop && <section className="panel settings-history">
+              <div><h2>История сканов</h2>
+                <p className="quiet">{history.length ? `Отчётов сохранено: ${count(history.length)}` : "Сохранённых отчётов нет."}</p>
+                {historyStatus && <p className={historyStatus.error ? "error-text" : "quiet"} role="status">{historyStatus.text}</p>}
+              </div>
+              <button type="button" className="button secondary" disabled={!history.length || busy || picking || queue.busy || clearingHistory}
+                onClick={() => historyDialog.current?.showModal()}><Trash2 size={15} aria-hidden="true" />
+                {clearingHistory ? "Очищаю…" : "Очистить историю"}</button>
+            </section>}
+            <ProtectionSettings protection={protection} disabled={queue.busy} />
+          </Appearance>
         ) : tab === "games" ? (
           <GameLibrary onInspect={inspectGame} scanBusy={busy || loadingStorage} revision={history[0]?.id} />
         ) : tab === "cleanup" ? (
@@ -764,7 +816,7 @@ function App() {
             </div>
           )}
 
-          <StorageOverview scan={activeReport} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
+          <StorageOverview scan={summaryReport} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
           {!activeReport ? <>
             <div className="panel tool-empty">
               <p role="status">{loadingStorage ? "Загружаю диски и историю…" : scanningSelected ? "Готовлю отчёт по выбранному пути…"
@@ -792,7 +844,7 @@ function App() {
                     <ArrowRight size={17} aria-hidden="true" />
                   </IconButton>
                 </div>
-                <div><h2>Карта диска</h2><p className="quiet">Площадь блока показывает размер</p></div>
+                <div><h2>Карта диска</h2><p className="quiet">{appearance.chart === "sunburst" ? "Сектора показывают объём и вложенность" : "Площадь блока показывает размер"}</p></div>
               </div>
               {mapFolderPath && <div className="map-actions">
                 <button className="map-location path-link" type="button" title={mapFolderPath}
@@ -805,8 +857,11 @@ function App() {
                 </button>
               </div>}
             </div>
-            {unfiltered ? <Treemap items={unfiltered.items} selected={selected?.id} onOpen={openEntry}
-              totalBytes={unfiltered.folder.bytes} empty="Здесь нет объектов с ненулевым размером" />
+            {unfiltered ? appearance.chart === "sunburst"
+              ? <SunburstMap key={mapKey} scanId={scan.id} folder={unfiltered.folder} demo={demo}
+                selected={selected?.id} onOpen={openRingEntry} />
+              : <Treemap items={unfiltered.items} selected={selected?.id} onOpen={openEntry}
+                totalBytes={unfiltered.folder.bytes} empty="Здесь нет объектов с ненулевым размером" />
               : <p className="tool-empty quiet" role="status">{viewError ? "Карта папки недоступна" : "Загружаю карту папки…"}</p>}
           </section>
 
@@ -924,6 +979,16 @@ function App() {
         {compact && <ObjectDrawer open={showingDrawer} onClose={() => setDrawerOpen(false)}>{detailsPanel}</ObjectDrawer>}
         </>}
       </div>
+      {desktop && <dialog ref={historyDialog} className="uninstall-dialog" aria-labelledby="history-confirm-heading">
+        <div className="dialog-header"><div className="dialog-icon"><Clock3 size={20} aria-hidden="true" /></div></div>
+        <h2 id="history-confirm-heading">Очистить историю сканов?</h2>
+        <p>Будут удалены сохранённые отчёты, результаты поиска по ним и данные для сравнения. Файлы на дисках, защищённые папки и журнал очистки сохранятся.</p>
+        <div className="dialog-actions">
+          <button type="button" className="button secondary" autoFocus onClick={() => historyDialog.current?.close()}>Отмена</button>
+          <button type="button" className="button danger" disabled={!history.length || busy || queue.busy || clearingHistory}
+            onClick={() => { historyDialog.current?.close(); void clearHistory(); }}>Очистить историю</button>
+        </div>
+      </dialog>}
       {cleanupTarget && <FileCleanup {...cleanupTarget}
         onDismiss={() => setCleanupTarget(null)}
         onRecycled={() => {
@@ -938,6 +1003,10 @@ function App() {
         }} />}
     </div>
   );
+}
+
+if (desktop) {
+  document.addEventListener("contextmenu", (event) => event.preventDefault());
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

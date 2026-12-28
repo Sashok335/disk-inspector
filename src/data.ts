@@ -20,6 +20,7 @@ export type Scan = Omit<Progress, "currentPath"> & {
   durationMs: number;
   freeBytes?: number | null;
   reused?: boolean;
+  timings?: { indexMs: number; commitMs: number; reusedFolders?: number; usnAvailable?: boolean };
 };
 export type Entry = {
   id: number;
@@ -35,6 +36,7 @@ export type Entry = {
 };
 export type CategoryTotal = { category: string; bytes: number };
 export type FolderView = { folder: Entry; breadcrumbs: Entry[]; items: Entry[]; matching: number };
+export type MapBranch = { entry: Entry; children: MapBranch[] };
 export type EntryChange = { before: Entry | null; after: Entry | null };
 export type Comparison = { changes: EntryChange[]; hasMore: boolean };
 export type QueuedFile = { token: string; scanId: number; entry: Entry };
@@ -42,7 +44,9 @@ export type Staged = { files: QueuedFile[]; alreadyQueued: number; skipped: numb
 export type BatchItem = { token: string; recycled: boolean; locked: boolean; error: string | null };
 export type SearchHit = { scanId: number; entry: Entry };
 export type LibraryGame = {
-  id: string; name: string; path: string; launcher: "steam" | "epic"; reportedBytes: number | null;
+  id: string; name: string; path: string;
+  launcher: "steam" | "epic" | "minecraft" | "hoyo" | "riot" | "battle-net";
+  reportedBytes: number | null;
   report: { scanId: number; folderId: number; bytes: number; estimated: boolean } | null;
 };
 export type JournalEntry = { id: number; createdAt: number; path: string; bytes: number;
@@ -78,7 +82,10 @@ export function driveLabel(path: string) {
 export const api = {
   drives: () => invoke<Drive[]>("list_drives"),
   history: () => invoke<Scan[]>("scan_history"),
-  search: (search: string, limit: number) => invoke<SearchHit[]>("search_reports", { search, limit }),
+  clearHistory: () => invoke<number>("clear_scan_history"),
+  search: (requestId: string, search: string, append: (hits: SearchHit[]) => void) =>
+    invoke<void>("stream_search_reports", { requestId, search, results: new Channel(append) }),
+  cancelSearch: (requestId: string) => invoke<void>("cancel_report_search", { requestId }),
   protected: () => invoke<string[]>("protected_folders"),
   protect: (path: string, enabled: boolean) => invoke<string[]>("set_protected_folder", { path, enabled }),
   journal: (before: number | null) => invoke<JournalEntry[]>("cleanup_journal", { before }),
@@ -87,15 +94,17 @@ export const api = {
   categories: (scanId: number) => invoke<CategoryTotal[]>("scan_categories", { scanId }),
   folder: (scanId: number, folderId: number, search: string, category: string | null, limit: number) =>
     invoke<FolderView>("folder_view", { scanId, folderId, search, category, limit }),
+  mapBranches: (scanId: number, folderId: number) =>
+    invoke<MapBranch[]>("map_branches", { scanId, folderId }),
   compare: (beforeId: number, afterId: number, folderPath: string | null, limit: number) =>
     invoke<Comparison>("compare_scans", { beforeId, afterId, folderPath, limit }),
   stage: (scanId: number, entryId: number) => invoke<Staged>("stage_cleanup", { scanId, entryId }),
   unstage: (tokens: string[]) => invoke<void>("unstage_cleanup", { tokens }),
   recycleQueue: (tokens: string[], update: (completed: number) => void) =>
     invoke<BatchItem[]>("recycle_cleanup", { tokens, progress: new Channel(update) }),
-  scan: (path: string, update: (progress: Progress) => void) => {
+  scan: (path: string, update: (progress: Progress) => void, gentle = false, incremental = false) => {
     const progress = new Channel<Progress>(update);
-    return invoke<Scan | null>("scan_folder", { path, progress });
+    return invoke<Scan | null>("scan_folder", { path, progress, gentle, incremental });
   },
   cancel: () => invoke("cancel_scan"),
   reveal: (scanId: number, entryId: number) => invoke("reveal_entry", { scanId, entryId }),

@@ -40,8 +40,12 @@ export function StorageOverview({ scan, total, free, elapsed }: {
       </div>
       {scan && <dl className="storage-facts">
         <div><Files size={17} aria-hidden="true" /><dt>Файлы</dt><dd>{count(scan.files)}</dd><small>{count(scan.folders)} папок</small></div>
-        <div><Clock3 size={17} aria-hidden="true" /><dt>Время сканирования</dt><dd>{elapsed}</dd>
-          <small title={scan.estimatedFiles ? estimate : undefined}>{scan.skipped ? `Пропущено: ${count(scan.skipped)}` : estimate}</small></div>
+        <div title={scan.timings
+          ? `Обход и индекс: ${count(scan.timings.indexMs)} мс · Завершение записи: ${count(scan.timings.commitMs)} мс` : undefined}>
+          <Clock3 size={17} aria-hidden="true" /><dt>Время сканирования</dt><dd>{elapsed}</dd>
+          <small title={scan.estimatedFiles ? estimate : undefined}>{scan.skipped ? `Пропущено: ${count(scan.skipped)}`
+            : scan.timings?.reusedFolders ? `Из отчёта: ${count(scan.timings.reusedFolders)} папок`
+            : scan.timings?.usnAvailable === false ? "Полный обход · USN недоступен" : estimate}</small></div>
       </dl>}
     </section>
   );

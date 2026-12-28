@@ -4,7 +4,9 @@ use std::{fs::Metadata, path::Path};
 #[cfg(windows)]
 mod ntfs;
 #[cfg(windows)]
-pub use ntfs::DirectoryUsage;
+pub use ntfs::{read_directory as read_ntfs_directory, volume as ntfs_volume, Directory as NtfsDirectory, NativeEntry};
+#[cfg(windows)]
+pub mod usn;
 
 pub struct Usage {
     pub bytes: u64,
@@ -112,8 +114,13 @@ pub fn boundary(_: &Metadata, entry: &Metadata) -> bool {
 #[cfg(windows)]
 pub fn offline(entry: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
+    offline_attributes(entry.file_attributes())
+}
+
+#[cfg(windows)]
+fn offline_attributes(attributes: u32) -> bool {
     // OFFLINE, RECALL_ON_OPEN or RECALL_ON_DATA_ACCESS.
-    entry.file_attributes() & (0x0000_1000 | 0x0004_0000 | 0x0040_0000) != 0
+    attributes & (0x0000_1000 | 0x0004_0000 | 0x0040_0000) != 0
 }
 
 #[cfg(not(windows))]
@@ -220,4 +227,33 @@ pub fn reveal(path: &Path) -> Result<(), String> {
         })
         .spawn();
     result.map(|_| ()).map_err(|error| error.to_string())
+}
+pub struct ScanPriority {
+    #[cfg(windows)]
+    background: bool,
+}
+
+impl ScanPriority {
+    pub fn enter(gentle: bool) -> Self {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+            Self { background: gentle && unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) } != 0 }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = gentle;
+            Self {}
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ScanPriority {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_END};
+        if self.background {
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+        }
+    }
 }

@@ -1,6 +1,6 @@
-use crate::model::{CategoryTotal, Comparison, Entry, EntryChange, FolderView, IndexedFolder, Scan, SearchHit};
+use crate::model::{CategoryTotal, Comparison, Entry, EntryChange, FolderView, IndexedFolder, MapBranch, Scan, SearchHit};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
-use std::{path::Path, time::Duration};
+use std::{collections::HashSet, path::Path, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
 
 pub const HISTORY_LIMIT: usize = 8;
 const SCAN_COLUMNS: &str = "id, root_id, root, created_at, files, folders, bytes,
@@ -60,7 +60,13 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
             category TEXT NOT NULL,
             bytes INTEGER NOT NULL,
             PRIMARY KEY (scan_id, category)
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS scan_sequence (singleton INTEGER PRIMARY KEY, last_id INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS scan_usn (
+            scan_id INTEGER PRIMARY KEY REFERENCES scans(id) ON DELETE CASCADE,
+            payload BLOB NOT NULL
+        );
+        INSERT OR IGNORE INTO scan_sequence VALUES (1, 0);",
     )?;
     for (column, declaration) in [("source", "source TEXT"), ("free_bytes", "free_bytes INTEGER")] {
         let exists: bool = schema.query_row(
@@ -90,6 +96,7 @@ fn scan(row: &Row<'_>) -> rusqlite::Result<Scan> {
         duration_ms: row.get(10)?,
         free_bytes: row.get(12)?,
         reused: false,
+        timings: None,
     })
 }
 
@@ -126,6 +133,78 @@ pub fn previous_scan(db: &Connection, root: &str, source: &str) -> rusqlite::Res
         AND coalesce(source, root) = ?2 ORDER BY id DESC LIMIT 1"), params![root, source], scan).optional()
 }
 
+pub fn next_scan_id(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("UPDATE scan_sequence SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM scans)) + 1
+        RETURNING last_id", [], |row| row.get(0))
+}
+
+pub fn clear_history(path: &Path) -> rusqlite::Result<usize> {
+    let mut db = connect(path)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute("UPDATE scan_sequence SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM scans))", [])?;
+    let deleted = tx.execute("DELETE FROM scans", [])?;
+    tx.commit()?;
+    let _ = db.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(PASSIVE);");
+    Ok(deleted)
+}
+
+pub fn stream_search(database: &Path, search: &str, limit: u32, cancelled: Arc<AtomicBool>,
+    mut send: impl FnMut(Vec<SearchHit>) -> bool) -> rusqlite::Result<()> {
+    let search = search.trim().to_lowercase();
+    if search.chars().count() < 2 { return Ok(()); }
+    let db = connect(database)?;
+    let interrupt = cancelled.clone();
+    db.progress_handler(1_000, Some(move || interrupt.load(Ordering::Relaxed)));
+    let snapshot = db.unchecked_transaction()?;
+    let scope = if cfg!(windows) { "lower(rtrim(coalesce(source, root), char(92) || '/'))" }
+        else { "rtrim(coalesce(source, root), '/')" };
+    let sources = {
+        let mut query = snapshot.prepare(&format!("SELECT id, root_id, files + folders FROM scans
+            WHERE id IN (SELECT max(id) FROM scans GROUP BY {scope}) ORDER BY id DESC"))?;
+        let rows = query.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    // Report entries occupy one rowid range, allowing SQLite to yield matches without a sort.
+    let mut query = snapshot.prepare(&format!("SELECT {ENTRY_COLUMNS} FROM entries NOT INDEXED
+        WHERE id > ?1 AND id < ?2 AND scan_id = ?3 AND instr(name_key, ?4) > 0 ORDER BY id"))?;
+    let mut seen = HashSet::new();
+    let mut batch = Vec::new();
+    let mut last_send = Instant::now();
+    let limit = limit.clamp(1, 301) as usize;
+    for (scan_id, root, entries) in sources {
+        let mut rows = query.query(params![root, root.saturating_add(entries), scan_id, search])?;
+        while let Some(row) = rows.next()? {
+            if cancelled.load(Ordering::Relaxed) { return Ok(()); }
+            let entry = entry(row)?;
+            let path = if cfg!(windows) { entry.path.to_lowercase() } else { entry.path.clone() };
+            if !seen.insert(path) { continue; }
+            batch.push(SearchHit { scan_id, entry });
+            let complete = seen.len() == limit;
+            if complete || seen.len() == 1 || batch.len() >= 24 || last_send.elapsed() >= Duration::from_millis(40) {
+                if !send(std::mem::take(&mut batch)) || complete { return Ok(()); }
+                last_send = Instant::now();
+            }
+        }
+        if !batch.is_empty() && !send(std::mem::take(&mut batch)) { return Ok(()); }
+    }
+    Ok(())
+}
+
+pub fn map_branches(path: &Path, scan_id: i64, folder_id: i64) -> rusqlite::Result<Vec<MapBranch>> {
+    fn branch(query: &mut rusqlite::Statement<'_>, scan: i64, folder: i64, caps: &[u32]) -> rusqlite::Result<Vec<MapBranch>> {
+        let Some((&limit, rest)) = caps.split_first() else { return Ok(Vec::new()); };
+        let entries = query.query_map(params![scan, folder, limit], entry)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        entries.into_iter().map(|entry| {
+            let children = if entry.directory { branch(query, scan, entry.id, rest)? } else { Vec::new() };
+            Ok(MapBranch { entry, children })
+        }).collect()
+    }
+    let db = connect(path)?;
+    let mut query = db.prepare(&format!("SELECT {ENTRY_COLUMNS} FROM entries
+        WHERE scan_id = ?1 AND parent_id = ?2 AND bytes > 0 ORDER BY bytes DESC, id LIMIT ?3"))?;
+    branch(&mut query, scan_id, folder_id, &[14, 6, 3])
+}
+
 pub fn search_reports(database: &Path, search: &str, limit: u32) -> rusqlite::Result<Vec<SearchHit>> {
     let search = search.trim().to_lowercase();
     if search.chars().count() < 2 { return Ok(Vec::new()); }
@@ -147,8 +226,14 @@ pub fn search_reports(database: &Path, search: &str, limit: u32) -> rusqlite::Re
     rows.collect()
 }
 
-pub fn indexed_folder(query: &mut rusqlite::Statement<'_>, path: &str) -> rusqlite::Result<Option<IndexedFolder>> {
-    query.query_row([path], |row| Ok(IndexedFolder {
+pub fn recent_scan_ids(db: &Connection) -> rusqlite::Result<Vec<i64>> {
+    let mut statement = db.prepare("SELECT id FROM scans ORDER BY id DESC")?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    rows.collect()
+}
+
+pub fn indexed_folder(query: &mut rusqlite::Statement<'_>, scan_id: i64, path: &str) -> rusqlite::Result<Option<IndexedFolder>> {
+    query.query_row(params![scan_id, path], |row| Ok(IndexedFolder {
         scan_id: row.get(0)?, folder_id: row.get(1)?, bytes: row.get(2)?, estimated: row.get(3)?,
     })).optional()
 }

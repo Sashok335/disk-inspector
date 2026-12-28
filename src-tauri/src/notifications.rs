@@ -4,13 +4,14 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, UserAttentionType};
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::{
         Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIIF_RESPECT_QUIET_TIME,
-            NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW},
-        WindowsAndMessaging::{GetClassLongPtrW, LoadIconW, GCLP_HICONSM, IDI_APPLICATION},
+            NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4},
+        WindowsAndMessaging::{GetAncestor, GetClassLongPtrW, GetForegroundWindow, IsIconic, IsZoomed,
+            LoadIconW, GA_ROOTOWNER, GCLP_HICONSM, IDI_APPLICATION},
     },
 };
 
@@ -37,6 +38,35 @@ fn copy_text(target: &mut [u16], text: &str) {
     }
 }
 
+fn show_balloon(handle: HWND, body: &str) -> bool {
+    let mut message = icon_data(handle);
+    message.uFlags = NIF_INFO;
+    message.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    copy_text(&mut message.szInfoTitle, "Disk Inspector · Сканирование завершено");
+    copy_text(&mut message.szInfo, body);
+    if unsafe { Shell_NotifyIconW(NIM_MODIFY, &message) } != 0 {
+        return true;
+    }
+
+    let mut icon = icon_data(handle);
+    icon.uFlags = NIF_ICON | NIF_TIP;
+    icon.hIcon = unsafe { GetClassLongPtrW(handle, GCLP_HICONSM) } as _;
+    if icon.hIcon.is_null() {
+        icon.hIcon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
+    }
+    copy_text(&mut icon.szTip, "Disk Inspector");
+    if unsafe { Shell_NotifyIconW(NIM_ADD, &icon) } == 0 {
+        return false;
+    }
+    icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+    unsafe { Shell_NotifyIconW(NIM_SETVERSION, &icon) };
+    if unsafe { Shell_NotifyIconW(NIM_MODIFY, &message) } == 0 {
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(handle)) };
+        return false;
+    }
+    true
+}
+
 pub fn scan_finished(app: &AppHandle, report: &Scan) {
     let Some(window) = app.get_webview_window("main") else { return; };
     let path = report.source.as_deref().unwrap_or(&report.root);
@@ -44,24 +74,20 @@ pub fn scan_finished(app: &AppHandle, report: &Scan) {
         else { format!("Файлов: {}\n{path}", report.files) };
     let owner = window.clone();
     let _ = window.run_on_main_thread(move || {
-        if !should_notify(owner.is_fullscreen().unwrap_or(false), owner.is_maximized().unwrap_or(false),
-            owner.is_minimized().unwrap_or(false), owner.is_focused().unwrap_or(true))
-        {
+        let Ok(handle) = owner.hwnd() else { return; };
+        let foreground = unsafe { GetForegroundWindow() };
+        let focused = foreground == handle.0
+            || (!foreground.is_null() && unsafe { GetAncestor(foreground, GA_ROOTOWNER) } == handle.0);
+        let minimized = unsafe { IsIconic(handle.0) } != 0;
+        let maximized = unsafe { IsZoomed(handle.0) } != 0;
+        if !should_notify(owner.is_fullscreen().unwrap_or(false), maximized, minimized, focused) {
             return;
         }
-        let Ok(handle) = owner.hwnd() else { return; };
-        let mut data = icon_data(handle.0);
-        data.uFlags = NIF_INFO | NIF_ICON | NIF_TIP;
-        data.hIcon = unsafe { GetClassLongPtrW(handle.0, GCLP_HICONSM) } as _;
-        if data.hIcon.is_null() {
-            data.hIcon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
+        if minimized || !focused {
+            // The Shell may suppress the banner. Give the user a taskbar cue as well.
+            let _ = owner.request_user_attention(Some(UserAttentionType::Informational));
         }
-        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
-        copy_text(&mut data.szTip, "Disk Inspector");
-        copy_text(&mut data.szInfoTitle, "Disk Inspector · Сканирование завершено");
-        copy_text(&mut data.szInfo, &body);
-        // A notification-area message works with the portable executable without registration.
-        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) == 0 && Shell_NotifyIconW(NIM_ADD, &data) == 0 } {
+        if !show_balloon(handle.0, &body) {
             return;
         }
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
@@ -88,6 +114,7 @@ mod tests {
         assert!(should_notify(false, false, false, true));
         assert!(should_notify(false, true, true, false));
         assert!(should_notify(false, true, false, false));
+        assert!(should_notify(true, true, false, false));
         assert!(!should_notify(true, false, false, true));
         assert!(!should_notify(false, true, false, true));
     }

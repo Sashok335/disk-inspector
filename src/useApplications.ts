@@ -11,34 +11,46 @@ export type Notice = {
   action?: { kind: "queue" } | { kind: "rescan"; path: string };
 } | null;
 
-export function useApplications(notify: (notice: Notice) => void) {
+const sizesKey = "disk-inspector.app-sizes";
+const appSignature = (app: InstalledApp) => JSON.stringify([app.version,
+  app.locations.map(({ path, role, shared }) => JSON.stringify([path, role, shared])).sort()]);
+
+function savedMeasurements(): Record<string, AppSize> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(sizesKey) ?? "{}");
+    if (!saved || typeof saved !== "object") return {};
+    return Object.fromEntries(Object.entries(saved).filter(([id, value]) => value?.id === id
+      && typeof value.signature === "string" && Number.isFinite(value.measuredAt)
+      && Array.isArray(value.locations)));
+  } catch { return {}; }
+}
+
+export function useApplications(notify: (notice: Notice) => void, storageReady: boolean, visible: boolean) {
   const [catalog, setCatalog] = useState<Catalog>(desktop ? { apps: [], warning: null } : demoApps);
-  const [measurements, setMeasurements] = useState<Record<string, AppSize>>(desktop ? {} : demoMeasurements);
+  const [measurements, setMeasurements] = useState<Record<string, AppSize>>(() => desktop ? savedMeasurements() : demoMeasurements);
   const [loading, setLoading] = useState(desktop);
   const [measuring, setMeasuring] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<MeasureUpdate | null>(null);
   const [uninstalling, setUninstalling] = useState<string | null>(null);
   const loadingRef = useRef(false);
+  const loaded = useRef(false);
   const knownApps = useRef<Catalog>(catalog);
   const measuringRef = useRef(false);
   const removingRef = useRef(false);
 
   const refresh = useCallback(async () => {
-    if (!desktop || loadingRef.current) return;
+    if (!desktop || loadingRef.current || measuringRef.current) return;
     loadingRef.current = true;
     setLoading(true);
     try {
       const next = await appApi.catalog();
-      const old = knownApps.current;
       knownApps.current = next;
+      loaded.current = true;
       setCatalog(next);
       setMeasurements((previous) => Object.fromEntries(next.apps.flatMap((app) => {
         const measure = previous[app.id];
-        const oldApp = old.apps.find((item) => item.id === app.id);
-        return measure && oldApp?.version === app.version && app.locations.length === measure.locations.length
-          && app.locations.every((location) => measure.locations.some((item) => item.path === location.path))
-          ? [[app.id, measure]] : [];
+        return measure?.signature === appSignature(app) ? [[app.id, measure]] : [];
       })));
     } catch (error) {
       notify({ text: String(error), error: true });
@@ -48,10 +60,28 @@ export function useApplications(notify: (notice: Notice) => void) {
     }
   }, [notify]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (!desktop || loaded.current) return;
+    if (visible) { void refresh(); return; }
+    if (!storageReady) return;
+    const task = window.requestIdleCallback(() => void refresh(), { timeout: 650 });
+    return () => window.cancelIdleCallback(task);
+  }, [refresh, storageReady, visible]);
 
-  function remember(result: AppSize) {
-    setMeasurements((previous) => ({ ...previous, [result.id]: result }));
+  useEffect(() => {
+    if (!desktop || measuring) return;
+    try { localStorage.setItem(sizesKey, JSON.stringify(measurements)); }
+    catch { /* The current session still has the measurements. */ }
+  }, [measurements, measuring]);
+
+  function remember(results: AppSize[]) {
+    const time = Date.now();
+    const apps = knownApps.current.apps;
+    const entries = results.flatMap((result) => {
+      const app = apps.find(({ id }) => id === result.id);
+      return app ? [[result.id, { ...result, measuredAt: time, signature: appSignature(app) }] as const] : [];
+    });
+    if (entries.length) setMeasurements((previous) => ({ ...previous, ...Object.fromEntries(entries) }));
   }
 
   async function measure(appId: string | null) {
@@ -67,11 +97,9 @@ export function useApplications(notify: (notice: Notice) => void) {
     try {
       const results = await appApi.measure(appId, (update) => {
         setProgress(update);
-        if (update.result) remember(update.result);
+        if (update.result) remember([update.result]);
       });
-      if (results.length) {
-        setMeasurements((previous) => ({ ...previous, ...Object.fromEntries(results.map((item) => [item.id, item])) }));
-      }
+      remember(results);
     } catch (error) {
       notify({ text: String(error), error: true });
     } finally {

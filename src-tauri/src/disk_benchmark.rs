@@ -20,9 +20,15 @@ pub enum Phase {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
-    phase: Phase,
+    phase: Option<Phase>,
     completed_bytes: u64,
     total_bytes: u64,
+}
+
+impl Progress {
+    pub fn preparing() -> Self {
+        Self { phase: None, completed_bytes: 0, total_bytes: 0 }
+    }
 }
 
 #[derive(Serialize)]

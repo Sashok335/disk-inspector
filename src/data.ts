@@ -2,7 +2,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
 export type Drive = { path: string; label: string; total: number | null; free: number | null };
-export type BenchmarkProgress = { phase: "writing" | "reading"; completedBytes: number; totalBytes: number };
+export type BenchmarkProgress = { phase: "writing" | "reading" | null; completedBytes: number; totalBytes: number };
 export type Benchmark = { bytes: number; writeMbPerSecond: number; readMbPerSecond: number };
 export type BenchmarkRun = Benchmark & { historySaved: boolean };
 export type BenchmarkRecord = Benchmark & { id: number; measuredAt: number };

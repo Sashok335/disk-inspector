@@ -166,7 +166,7 @@ fn transfer(
         }
         if completed % UPDATE_BYTES == 0
             && !progress(Progress {
-                phase,
+                phase: Some(phase),
                 completed_bytes: completed as u64,
                 total_bytes: TEST_BYTES as u64,
             })
@@ -199,7 +199,7 @@ fn transfer(
     }
     if cancelled.load(Ordering::Relaxed)
         || !progress(Progress {
-            phase,
+            phase: Some(phase),
             completed_bytes: TEST_BYTES as u64,
             total_bytes: TEST_BYTES as u64,
         })
@@ -223,6 +223,9 @@ pub fn run(
     mut progress: impl FnMut(Progress) -> bool,
 ) -> Result<Option<(String, Benchmark)>, String> {
     let root = drive_root(drive)?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
     let volume = directory_volume(&root)
         .map_err(|error| format!("Не удалось определить раздел. {error}"))?;
     if cancelled.load(Ordering::Relaxed) {
@@ -245,6 +248,9 @@ pub fn run(
         }
         outcome?
     };
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
     let aligned = alignment(&file)
         .map_err(|error| format!("Прямой доступ к файлу теста недоступен. {error}"))?;
     let mut buffer = vec![0; BLOCK_BYTES + aligned - 1];

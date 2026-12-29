@@ -98,7 +98,8 @@ function App() {
   const mapLocation = useRef<HTMLButtonElement>(null);
   const focusFolder = useRef<number | null>(null);
   const [viewResult, setViewResult] = useState<{ key: string; folder: FolderView } | null>(null);
-  const [mapResult, setMapResult] = useState<{ key: string; folder: FolderView } | null>(null);
+  const [mapResult, setMapResult] = useState<{ key: string; folder?: FolderView; error?: string } | null>(null);
+  const [mapRetry, setMapRetry] = useState(0);
   const [viewFailure, setViewFailure] = useState<{ key: string; message: string } | null>(null);
   const [viewRetry, setViewRetry] = useState(0);
   const [categoryResult, setCategoryResult] = useState<{ report: number; totals: CategoryTotal[]; error: string | null } | null>(null);
@@ -145,17 +146,21 @@ function App() {
   const busy = scanningPath !== null;
   const showingDemo = tab === "disk" ? demo : !desktop;
   const mapKey = `${scan.id}:${folderId}`;
+  const mapLoadKey = `${mapKey}:${mapRetry}`;
+  const filtering = searchKey.trim().length > 0 || category !== null;
+  const useMapRows = !filtering && limit === initialLimit;
   const viewKey = JSON.stringify([mapKey, searchKey.trim(), category, limit, viewRetry]);
-  const reportReady = activeReport !== null && viewResult?.key === viewKey && search.trim() === searchKey.trim();
-  const view = reportReady ? viewResult.folder : demoRoot;
-  const unfiltered = mapResult?.key === mapKey ? mapResult.folder : null;
+  const mapLoad = mapResult?.key === mapLoadKey ? mapResult : null;
+  const unfiltered = mapLoad?.folder ?? null;
+  const rows = useMapRows ? unfiltered : viewResult?.key === viewKey ? viewResult.folder : null;
+  const reportReady = activeReport !== null && rows !== null && search.trim() === searchKey.trim();
+  const view = reportReady ? rows : demoRoot;
   const mapFolderPath = unfiltered && (unfiltered.folder.id === scan.rootId ? reportSource(scan) : unfiltered.folder.path);
   const largest = unfiltered?.largestFolders ?? [];
-  const viewError = viewFailure?.key === viewKey ? viewFailure.message : null;
+  const viewError = useMapRows ? mapLoad?.error : viewFailure?.key === viewKey ? viewFailure.message : null;
   const reportCategories = categoryResult?.report === scan.id ? categoryResult : null;
   const totals = demo ? demoCategories : reportCategories?.totals ?? [];
   const totalsReady = demo || (reportCategories !== null && reportCategories.error === null);
-  const filtering = searchKey.trim().length > 0 || category !== null;
   const selected = reportReady ? pickedEntry : null;
   const selectedRule = selected && classification(selected.rule);
   const owner = selected && (!demo || !desktop) ? findOwner(ownership, selected.path) : undefined;
@@ -243,20 +248,30 @@ function App() {
   useEffect(() => {
     if (!activeReport) return;
     let active = true;
-    const render = (folder: FolderView) => {
+    const request = demo ? demoReportFolder(scan.id, folderId, "", null, initialLimit)
+      : api.folder(scan.id, folderId, "", null, initialLimit);
+    void Promise.resolve(request).then((folder) => {
+      if (active) setMapResult({ key: mapLoadKey, folder });
+    }).catch((error: unknown) => {
+      if (active) setMapResult({ key: mapLoadKey, error: message(error) });
+    });
+    return () => { active = false; };
+  }, [activeReport, demo, scan.id, folderId, mapLoadKey]);
+
+  useEffect(() => {
+    if (!activeReport || useMapRows) return;
+    let active = true;
+    const request = demo ? demoReportFolder(scan.id, folderId, searchKey, category, limit)
+      : api.folder(scan.id, folderId, searchKey, category, limit);
+    void Promise.resolve(request).then((folder) => {
       if (!active) return;
       setViewFailure(null);
       setViewResult({ key: viewKey, folder });
-      if (!filtering) setMapResult({ key: mapKey, folder });
-    };
-    if (demo) render(demoReportFolder(scan.id, folderId, searchKey, category, limit));
-    else void api.folder(scan.id, folderId, searchKey, category, limit).then((folder) => {
-      render(folder);
     }).catch((error: unknown) => {
       if (active) setViewFailure({ key: viewKey, message: message(error) });
     });
     return () => { active = false; };
-  }, [activeReport, demo, scan.id, folderId, searchKey, category, limit, viewKey, mapKey, filtering]);
+  }, [activeReport, demo, scan.id, folderId, searchKey, category, limit, viewKey, useMapRows]);
 
   useLayoutEffect(() => {
     if (unfiltered && unfiltered.folder.id === focusFolder.current) {
@@ -810,7 +825,7 @@ function App() {
         </aside>
 
         {openedResults.search && <div className="results-view" hidden={tab !== "search"}>
-          <GlobalSearch history={desktop ? history : demoHistory} loadingReports={loadingStorage}
+          <GlobalSearch history={desktop ? history : demoHistory} loadingReports={loadingStorage} visible={tab === "search"}
             onOpen={openResult} onBrowse={() => navigate("disk")} />
         </div>}
         {openedResults.comparison && <div className="results-view" hidden={tab !== "comparison"}>
@@ -921,9 +936,13 @@ function App() {
             {unfiltered ? appearance.chart === "sunburst"
               ? <SunburstMap key={mapKey} scanId={scan.id} folder={unfiltered.folder} demo={demo}
                 selected={selected?.id} onOpen={openRingEntry} />
-              : <Treemap items={unfiltered.items} selected={selected?.id} onOpen={openEntry}
+              : <Treemap items={reportReady && !filtering ? view.items : unfiltered.items} selected={selected?.id} onOpen={openEntry}
                 totalBytes={unfiltered.folder.bytes} empty="Здесь нет объектов с ненулевым размером" />
-              : <p className="tool-empty quiet" role="status">{viewError ? "Карта папки недоступна" : "Загружаю карту папки…"}</p>}
+              : mapLoad?.error ? <div className="tool-empty" role="alert">
+                <p className="error-text">Карта папки недоступна</p>
+                <p>{mapLoad.error}</p>
+                <button className="button secondary" type="button" onClick={() => setMapRetry((value) => value + 1)}>Повторить</button>
+              </div> : <p className="tool-empty quiet" role="status">Загружаю карту папки…</p>}
           </section>
 
           <section className="panel list-panel" aria-busy={!reportReady && !viewError}>
@@ -942,7 +961,7 @@ function App() {
                 const info = categories[key];
                 const bytes = totals.find((item) => item.category === key)?.bytes ?? 0;
                 return <button type="button" className="quick-category" key={key}
-                  aria-pressed={category === key} disabled={!unfiltered}
+                  aria-pressed={category === key}
                   onClick={() => toggleCategory(key)}>
                   <i style={{ "--category-color": info.color } as CSSProperties} aria-hidden="true" />
                   {info.label}{totalsReady && <span>{size(bytes)}</span>}
@@ -950,7 +969,8 @@ function App() {
               })}
             </div>
             {viewError && <div className="tool-empty" role="alert"><p className="error-text">Не удалось загрузить папку</p>
-              <p>{viewError}</p><button className="button secondary" type="button" onClick={() => setViewRetry((value) => value + 1)}>Повторить</button></div>}
+              <p>{viewError}</p><button className="button secondary" type="button"
+                onClick={() => useMapRows ? setMapRetry((value) => value + 1) : setViewRetry((value) => value + 1)}>Повторить</button></div>}
             {!reportReady && !viewError && <p className="tool-empty quiet" role="status">Загружаю файлы…</p>}
             {reportReady && <>
             <div className="list-context">

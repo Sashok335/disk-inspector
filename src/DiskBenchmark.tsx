@@ -99,9 +99,9 @@ export function DiskBenchmarkPanel({ drive, blocked, blockReason, onRunningChang
     }
   }
 
-  const percent = progress ? Math.min(100, Math.round(100 * progress.completedBytes / progress.totalBytes)) : 0;
+  const percent = progress?.totalBytes ? Math.min(100, Math.round(100 * progress.completedBytes / progress.totalBytes)) : 0;
   const phase = progress?.phase === "reading" ? "Чтение" : "Запись";
-  const status = stopping ? "Останавливаю тест…" : progress ? phase : "Подготовка…";
+  const status = stopping ? "Останавливаю тест…" : progress?.phase ? phase : "Подготовка…";
 
   return <section className="disk-benchmark" aria-labelledby="disk-benchmark-heading">
     <div className="benchmark-heading">
@@ -125,7 +125,7 @@ export function DiskBenchmarkPanel({ drive, blocked, blockReason, onRunningChang
     {blocked && !running && <p className="benchmark-status">{blockReason ?? "Дождись завершения сканирования или замера приложений."}</p>}
     {running && <div className="benchmark-progress">
       <span role="status">{status}</span>
-      {progress && <><span aria-hidden="true">{percent}%</span><progress aria-label={phase} max={100} value={percent} /></>}
+      {progress?.phase && <><span aria-hidden="true">{percent}%</span><progress aria-label={phase} max={100} value={percent} /></>}
     </div>}
     {cancelled && <p className="benchmark-status" role="status">Тест остановлен.</p>}
     {error && <p className="benchmark-status health-error" role="alert">{error}</p>}

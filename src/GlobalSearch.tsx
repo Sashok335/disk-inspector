@@ -6,9 +6,10 @@ const pageSize = 100;
 const maxVisible = 300;
 let nextRequest = 0;
 
-export function GlobalSearch({ history, loadingReports, onOpen, onBrowse }: {
+export function GlobalSearch({ history, loadingReports, visible, onOpen, onBrowse }: {
   history: Scan[];
   loadingReports: boolean;
+  visible: boolean;
   onOpen: (scan: Scan, entry: Entry, opener: HTMLElement) => void;
   onBrowse: () => void;
 }) {
@@ -19,9 +20,10 @@ export function GlobalSearch({ history, loadingReports, onOpen, onBrowse }: {
   const key = JSON.stringify([search, history.map(({ id }) => id)]);
   const current = result?.key === key ? result : null;
   const canSearch = history.length > 0 && [...search].length >= 2;
+  const complete = current?.done === true;
 
   useEffect(() => {
-    if (!canSearch) return;
+    if (!visible || !canSearch || complete) return;
     let active = true;
     let started = false;
     const requestId = `${Date.now()}-${++nextRequest}`;
@@ -41,14 +43,16 @@ export function GlobalSearch({ history, loadingReports, onOpen, onBrowse }: {
         if (hits.length) setResult((previous) => previous?.key === key
           ? { ...previous, hits: [...previous.hits, ...hits] } : previous);
       }).then(() => {
+        started = false;
         if (active) setResult((previous) => previous?.key === key ? { ...previous, done: true } : previous);
       }).catch((error: unknown) => {
+        started = false;
         if (active) setResult((previous) => previous?.key === key
           ? { ...previous, error: String(error), done: true } : previous);
       });
     }, 180);
     return () => { active = false; window.clearTimeout(timer); if (started) cancel(); };
-  }, [canSearch, key, search]);
+  }, [visible, canSearch, complete, key, search]);
 
   return (
     <main className="main tools-main">

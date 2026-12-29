@@ -82,12 +82,16 @@ async fn run_disk_benchmark(
         }
         *current = Some(DiskOperation::Benchmark(Arc::clone(&cancelled)));
     }
+    let _ = progress.send(disk_benchmark::Progress::preparing());
     let database = engine.database.clone();
     let result = background(move || {
         let app_data = database.parent().ok_or("Не найдена папка данных Disk Inspector.")?;
         let result = disk_benchmark::run(&drive, folder.as_deref().map(Path::new), app_data, &cancelled,
-            |update| progress.send(update).is_ok())?;
-        Ok(result.map(|(volume, measurement)| {
+            |update| progress.send(update).is_ok());
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        Ok(result?.map(|(volume, measurement)| {
             let history_saved = disk_benchmark::save(&database, &volume, &measurement).is_ok();
             disk_benchmark::BenchmarkRun { measurement, history_saved }
         }))

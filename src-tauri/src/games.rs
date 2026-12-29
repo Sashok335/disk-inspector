@@ -194,17 +194,13 @@ mod windows {
     }
 
     pub(super) fn open_launcher(launcher: &str) -> Result<(), String> {
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
         let uri = match launcher {
             "steam" => "steam://open/games",
             "epic" => "com.epicgames.launcher://",
             _ => return Err("Этот лаунчер недоступен.".into()),
         };
-        let verb: Vec<_> = "open".encode_utf16().chain([0]).collect();
-        let uri: Vec<_> = uri.encode_utf16().chain([0]).collect();
-        let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), uri.as_ptr(),
-            std::ptr::null(), std::ptr::null(), 1) };
-        if result as isize > 32 { Ok(()) } else { Err("Windows не смогла открыть игровой лаунчер.".into()) }
+        if crate::platform::shell_open(uri) { Ok(()) }
+        else { Err("Windows не смогла открыть игровой лаунчер.".into()) }
     }
 
     #[cfg(test)]

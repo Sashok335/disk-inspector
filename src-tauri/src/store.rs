@@ -66,6 +66,15 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
             scan_id INTEGER PRIMARY KEY REFERENCES scans(id) ON DELETE CASCADE,
             payload BLOB NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS disk_benchmarks (
+            id INTEGER PRIMARY KEY,
+            volume TEXT NOT NULL,
+            measured_at INTEGER NOT NULL,
+            bytes INTEGER NOT NULL,
+            read_mb_per_second REAL NOT NULL,
+            write_mb_per_second REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS disk_benchmarks_volume ON disk_benchmarks(volume, id DESC);
         INSERT OR IGNORE INTO scan_sequence VALUES (1, 0);",
     )?;
     for (column, declaration) in [("source", "source TEXT"), ("free_bytes", "free_bytes INTEGER")] {

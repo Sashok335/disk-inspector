@@ -210,13 +210,18 @@ fn transfer(
     Ok(Some(TEST_BYTES as f64 / seconds / 1_000_000.0))
 }
 
+pub fn volume_key(drive: &str) -> Result<String, String> {
+    let root = drive_root(drive)?;
+    directory_volume(&root).map_err(|error| format!("Не удалось определить раздел. {error}"))
+}
+
 pub fn run(
     drive: &str,
     folder: Option<&Path>,
     app_data: &Path,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(Progress) -> bool,
-) -> Result<Option<Benchmark>, String> {
+) -> Result<Option<(String, Benchmark)>, String> {
     let root = drive_root(drive)?;
     let volume = directory_volume(&root)
         .map_err(|error| format!("Не удалось определить раздел. {error}"))?;
@@ -262,9 +267,12 @@ pub fn run(
         return Ok(None);
     };
 
-    Ok(Some(Benchmark {
-        bytes: TEST_BYTES as u64,
-        write_mb_per_second,
-        read_mb_per_second,
-    }))
+    Ok(Some((
+        volume,
+        Benchmark {
+            bytes: TEST_BYTES as u64,
+            write_mb_per_second,
+            read_mb_per_second,
+        },
+    )))
 }

@@ -4,6 +4,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 export type Drive = { path: string; label: string; total: number | null; free: number | null };
 export type BenchmarkProgress = { phase: "writing" | "reading"; completedBytes: number; totalBytes: number };
 export type Benchmark = { bytes: number; writeMbPerSecond: number; readMbPerSecond: number };
+export type BenchmarkRun = Benchmark & { historySaved: boolean };
+export type BenchmarkRecord = Benchmark & { id: number; measuredAt: number };
+export type UpdateStatus = { current: string; latest: string; available: boolean; downloadAvailable: boolean; ready: boolean };
+export type UpdateProgress = { received: number; total: number };
 export type DiskHealth = {
   number: number;
   model: string | null;
@@ -99,7 +103,14 @@ export const api = {
   drives: () => invoke<Drive[]>("list_drives"),
   diskHealth: () => invoke<DiskHealth[]>("disk_health"),
   benchmark: (drive: string, folder: string | null, onProgress: (progress: BenchmarkProgress) => void) =>
-    invoke<Benchmark | null>("run_disk_benchmark", { drive, folder, progress: new Channel(onProgress) }),
+    invoke<BenchmarkRun | null>("run_disk_benchmark", { drive, folder, progress: new Channel(onProgress) }),
+  benchmarkHistory: (drive: string) => invoke<BenchmarkRecord[]>("disk_benchmark_history", { drive }),
+  updateStatus: () => invoke<UpdateStatus>("check_for_updates"),
+  downloadUpdate: (onProgress: (progress: UpdateProgress) => void) =>
+    invoke<void>("download_update", { progress: new Channel(onProgress) }),
+  installUpdate: () => invoke<void>("install_update"),
+  updateInstallError: () => invoke<string | null>("update_install_error"),
+  openUpdateDownload: () => invoke<void>("open_update_download"),
   cancelBenchmark: () => invoke<void>("cancel_disk_benchmark"),
   history: () => invoke<Scan[]>("scan_history"),
   clearHistory: () => invoke<number>("clear_scan_history"),

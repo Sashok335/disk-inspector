@@ -221,6 +221,67 @@ pub(crate) fn powershell(script: &str) -> std::process::Command {
     command
 }
 
+#[cfg(windows)]
+pub(crate) fn read_powershell_json<T: serde::de::DeserializeOwned>(
+    script: &str, timeout: std::time::Duration, failed: &str, timed_out: &str,
+) -> Result<T, String> {
+    use std::{
+        io::Read,
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    const MAX_RESPONSE: u64 = 1024 * 1024;
+
+    // Keep draining stdout while PowerShell runs so a full pipe cannot stall it.
+    let mut child = powershell(script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| failed)?;
+    let stdout = child.stdout.take().expect("piped PowerShell stdout");
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take(MAX_RESPONSE + 1).read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>(bytes)
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return Err(failed.into()),
+            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(50)),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match result {
+                    Ok(None) => timed_out,
+                    _ => failed,
+                }
+                .into());
+            }
+        }
+    }
+
+    let bytes = reader.join().map_err(|_| failed)?.map_err(|_| failed)?;
+    if bytes.len() as u64 > MAX_RESPONSE {
+        return Err(failed.into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| failed.into())
+}
+
+#[cfg(windows)]
+pub(crate) fn shell_open(uri: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let verb: Vec<_> = "open".encode_utf16().chain([0]).collect();
+    let uri: Vec<_> = uri.encode_utf16().chain([0]).collect();
+    let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), uri.as_ptr(),
+        std::ptr::null(), std::ptr::null(), 1) };
+    result as isize > 32
+}
+
 pub fn reveal(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err("Объект больше не существует.".into());

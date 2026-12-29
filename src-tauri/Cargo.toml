@@ -1,6 +1,6 @@
 [package]
 name = "disk-inspector"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 
 [build-dependencies]
@@ -9,7 +9,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 fs2 = "0.4"
 rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 

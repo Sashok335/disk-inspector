@@ -104,10 +104,13 @@ export function useAppearance() {
 }
 
 export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseEffects, chart, chooseChart,
-  scanLoad, chooseScanLoad, incremental, chooseIncremental, children }: ReturnType<typeof useAppearance> & { children?: ReactNode }) {
+  scanLoad, chooseScanLoad, incremental, chooseIncremental, updatesPanel, children }: ReturnType<typeof useAppearance> & {
+  updatesPanel?: ReactNode; children?: ReactNode;
+}) {
   return (
     <main className="main settings-main">
       <div className="page-heading"><h1>Настройки</h1></div>
+      {updatesPanel}
       <label className="panel appearance-effects">
         <span><strong id="effects-label">Анимация интерфейса</strong>
           <span id="effects-hint">Плавная подсветка карты и открытие панели сведений</span>

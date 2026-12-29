@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import {
-  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
+  Activity, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
   Folder, FolderOpen, Gamepad2, Gauge, GitCompareArrows, HardDrive, Info, ListPlus, RefreshCw, ScanLine, Search,
   Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
@@ -17,6 +17,7 @@ import { Treemap } from "./Treemap";
 import { SunburstMap } from "./Sunburst";
 import { StorageOverview } from "./StorageOverview";
 import { DiskHealthDialog } from "./DiskHealth";
+import { UpdatePrompt, UpdatesPanel, useUpdates } from "./Updates";
 import { Inspector, ObjectDrawer } from "./Inspector";
 import { Appearance, useAppearance } from "./Appearance";
 import { Applications } from "./Applications";
@@ -37,6 +38,7 @@ import "./styles.css";
 const initialLimit = 120;
 const pageLimit = 600;
 const historyLimit = 8;
+const quickCategories = ["cache", "installers", "archives"];
 const demoRoot = demoFolder(demoScan.rootId, "", null, initialLimit);
 type Tab = "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
 type ResultsTab = "search" | "comparison";
@@ -75,13 +77,14 @@ function IconButton({ label, children, onClick, disabled, shortcut }: {
 
 function App() {
   const appearance = useAppearance();
+  const updates = useUpdates();
   const [drives, setDrives] = useState<Drive[]>(desktop ? [] : [demoDrive]);
   const [healthVolume, setHealthVolume] = useState<Drive | null>(null);
   const [targetPath, setTargetPath] = useState(desktop ? "" : demoDrive.path);
   const target = useRef({ path: targetPath, followLatest: true });
   const [loadingStorage, setLoadingStorage] = useState(desktop);
   const [refreshingDrives, setRefreshingDrives] = useState(false);
-  const driveRequest = useRef(false);
+  const driveRequest = useRef<Promise<Drive[]> | null>(null);
   const [history, setHistory] = useState<Scan[]>([]);
   const [lastRun, setLastRun] = useState<Scan | null>(null);
   const historyDialog = useRef<HTMLDialogElement>(null);
@@ -149,7 +152,9 @@ function App() {
   const mapFolderPath = unfiltered && (unfiltered.folder.id === scan.rootId ? reportSource(scan) : unfiltered.folder.path);
   const largest = unfiltered?.largestFolders ?? [];
   const viewError = viewFailure?.key === viewKey ? viewFailure.message : null;
-  const totals = demo ? demoCategories : categoryResult?.report === scan.id ? categoryResult.totals : [];
+  const reportCategories = categoryResult?.report === scan.id ? categoryResult : null;
+  const totals = demo ? demoCategories : reportCategories?.totals ?? [];
+  const totalsReady = demo || (reportCategories !== null && reportCategories.error === null);
   const filtering = searchKey.trim().length > 0 || category !== null;
   const selected = reportReady ? pickedEntry : null;
   const selectedRule = selected && classification(selected.rule);
@@ -162,6 +167,12 @@ function App() {
   function clearSelection() {
     setPickedEntry(null);
     setDrawerOpen(false);
+  }
+
+  function toggleCategory(key: string) {
+    setCategory((current) => current === key ? null : key);
+    clearSelection();
+    setLimit(initialLimit);
   }
 
   function showScan(next: Scan | null, path = next ? reportSource(next) : "", followLatest = false,
@@ -191,12 +202,11 @@ function App() {
   useEffect(() => {
     if (!desktop) return;
     let active = true;
-    void Promise.allSettled([api.drives(), api.history()]).then(([devices, reports]) => {
+    void Promise.allSettled([loadDrives(), api.history()]).then(([devices, reports]) => {
       if (!active) return;
       const volumes = devices.status === "fulfilled" ? devices.value : [];
       const items = reports.status === "fulfilled" ? reports.value : [];
       const problems = [devices, reports].flatMap((result) => result.status === "rejected" ? [message(result.reason)] : []);
-      setDrives(volumes);
       setHistory(items);
       const initial = items[0] ?? null;
       showScan(initial, initial ? reportSource(initial) : volumes[0]?.path ?? "", true);
@@ -344,16 +354,24 @@ function App() {
     showScan(report, drive.path, true);
   }
 
-  async function refreshDrives(reportError = true) {
-    if (!desktop || driveRequest.current) return;
-    driveRequest.current = true;
-    setRefreshingDrives(true);
-    try { setDrives(await api.drives()); }
-    catch (error) { if (reportError) setNotice({ text: message(error), error: true }); }
-    finally {
-      driveRequest.current = false;
-      setRefreshingDrives(false);
+  function loadDrives() {
+    if (!driveRequest.current) {
+      setRefreshingDrives(true);
+      driveRequest.current = api.drives().then((volumes) => {
+        setDrives(volumes);
+        return volumes;
+      }).finally(() => {
+        driveRequest.current = null;
+        setRefreshingDrives(false);
+      });
     }
+    return driveRequest.current;
+  }
+
+  async function refreshDrives(reportError = true) {
+    if (!desktop) return;
+    try { await loadDrives(); }
+    catch (error) { if (reportError) setNotice({ text: message(error), error: true }); }
   }
 
   async function startScan(path: string, fromMap = false) {
@@ -708,6 +726,10 @@ function App() {
     </section>
   );
 
+  const updateReady = updates.release?.available && updates.release.ready;
+  const updateBlocked = busy || application.measuring || application.uninstalling !== null
+    || queue.busy || picking || clearingHistory || showingDrawer || healthVolume !== null || cleanupTarget !== null;
+
   return (
     <div className="app">
       <header className="titlebar">
@@ -715,8 +737,12 @@ function App() {
         <div className="toolbar-route">
           <strong>{tabLabels[tab]}</strong>
         </div>
-        {tab !== "settings" && <div className="title-actions">
-          <span className={showingDemo ? "state-pill demo" : "state-pill"}>
+        {(tab !== "settings" || updateReady) && <div className="title-actions">
+          {(updates.release?.available || updates.installError) && <button type="button" className="button secondary update-indicator"
+            aria-haspopup={updateReady ? "dialog" : undefined} disabled={updateReady && updateBlocked}
+            onClick={() => updateReady ? updates.showPrompt() : navigate("settings")}><ArrowDownToLine size={15} aria-hidden="true" />
+            {updates.release?.available ? `Обновление ${updates.release.latest}` : "Обновление не установилось"}</button>}
+          {tab !== "settings" && <><span className={showingDemo ? "state-pill demo" : "state-pill"}>
             <i aria-hidden="true" />{showingDemo ? "Демо-данные" : "Локальные данные"}
           </span>
           {tab === "apps" ? (
@@ -731,7 +757,7 @@ function App() {
                 <Gauge size={17} /> Измерить размеры
               </button>
             )
-          ) : tab === "disk" && activeReport ? scanActions : null}
+          ) : tab === "disk" && activeReport ? scanActions : null}</>}
         </div>}
       </header>
 
@@ -792,7 +818,7 @@ function App() {
             onOpen={openResult} identify={(path) => findOwner(ownership, path)?.app.name} />
         </div>}
         {tab === "settings" ? (
-          <Appearance {...appearance}>
+          <Appearance {...appearance} updatesPanel={desktop && <UpdatesPanel state={updates} />}>
             {desktop && <section className="panel settings-history">
               <div><h2>История сканов</h2>
                 <p className="quiet">{history.length ? `Отчётов сохранено: ${count(history.length)}` : "Сохранённых отчётов нет."}</p>
@@ -911,6 +937,18 @@ function App() {
                   <X size={14} /></IconButton>}
               </div>
             </div>
+            <div className="quick-categories" role="group" aria-label="Быстрые фильтры по категориям">
+              {quickCategories.map((key) => {
+                const info = categories[key];
+                const bytes = totals.find((item) => item.category === key)?.bytes ?? 0;
+                return <button type="button" className="quick-category" key={key}
+                  aria-pressed={category === key} disabled={!unfiltered}
+                  onClick={() => toggleCategory(key)}>
+                  <i style={{ "--category-color": info.color } as CSSProperties} aria-hidden="true" />
+                  {info.label}{totalsReady && <span>{size(bytes)}</span>}
+                </button>;
+              })}
+            </div>
             {viewError && <div className="tool-empty" role="alert"><p className="error-text">Не удалось загрузить папку</p>
               <p>{viewError}</p><button className="button secondary" type="button" onClick={() => setViewRetry((value) => value + 1)}>Повторить</button></div>}
             {!reportReady && !viewError && <p className="tool-empty quiet" role="status">Загружаю файлы…</p>}
@@ -985,11 +1023,7 @@ function App() {
                 const info = categories[entry.category] ?? categories.other;
                 return (
                   <button type="button" key={entry.category} className={category === entry.category ? "category active" : "category"}
-                    aria-pressed={category === entry.category} onClick={() => {
-                      setCategory(category === entry.category ? null : entry.category);
-                      clearSelection();
-                      setLimit(initialLimit);
-                    }}>
+                    aria-pressed={category === entry.category} onClick={() => toggleCategory(entry.category)}>
                     <span className="category-name"><i style={{ "--category-color": info.color } as CSSProperties} />{info.label}</span>
                     <strong>{size(entry.bytes)}</strong>
                   </button>
@@ -1005,7 +1039,8 @@ function App() {
         {compact && <ObjectDrawer open={showingDrawer} onClose={() => setDrawerOpen(false)}>{detailsPanel}</ObjectDrawer>}
         </>}
       </div>
-      {isWindows && <DiskHealthDialog volume={healthVolume} benchmarkBlocked={busy || application.measuring}
+      {isWindows && healthVolume && <DiskHealthDialog volume={healthVolume} drives={drives}
+        benchmarkBlocked={busy || application.measuring} onRefreshDrives={loadDrives}
         onClose={() => setHealthVolume(null)} />}
       {desktop && <dialog ref={historyDialog} className="uninstall-dialog" aria-labelledby="history-confirm-heading">
         <div className="dialog-header"><div className="dialog-icon"><Clock3 size={20} aria-hidden="true" /></div></div>
@@ -1029,6 +1064,8 @@ function App() {
           setNotice({ text: `Перемещён в Корзину 1 файл, ${size(cleanupTarget.entry.bytes)} по отчёту. Место освободится после очистки Корзины.`,
             action: source ? { kind: "rescan", path: source } : undefined });
         }} />}
+      {desktop && <UpdatePrompt state={updates} blocked={updateBlocked} queued={queue.files.length}
+        onOpenCleanup={() => navigate("cleanup")} />}
     </div>
   );
 }

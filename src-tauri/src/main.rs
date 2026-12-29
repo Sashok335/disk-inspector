@@ -13,6 +13,7 @@ mod notifications;
 mod platform;
 mod scan;
 mod store;
+mod updates;
 
 use model::{CategoryTotal, Comparison, Drive, FolderView, Progress, Scan};
 use std::{
@@ -29,10 +30,12 @@ enum DiskOperation {
     Scan(Arc<AtomicBool>),
     Benchmark(Arc<AtomicBool>),
     ClearHistory,
+    InstallUpdate,
 }
 
 struct Engine {
     database: PathBuf,
+    updater: Arc<updates::Updater>,
     current: Mutex<Option<DiskOperation>>,
     searches: Mutex<HashMap<String, Arc<AtomicBool>>>,
     catalog: Mutex<apps::Catalog>,
@@ -66,7 +69,7 @@ async fn run_disk_benchmark(
     drive: String,
     folder: Option<String>,
     progress: Channel<disk_benchmark::Progress>,
-) -> Result<Option<disk_benchmark::Benchmark>, String> {
+) -> Result<Option<disk_benchmark::BenchmarkRun>, String> {
     let cancelled = Arc::new(AtomicBool::new(false));
     {
         let mut current = engine.current.lock().map_err(|error| error.to_string())?;
@@ -82,11 +85,79 @@ async fn run_disk_benchmark(
     let database = engine.database.clone();
     let result = background(move || {
         let app_data = database.parent().ok_or("Не найдена папка данных Disk Inspector.")?;
-        disk_benchmark::run(&drive, folder.as_deref().map(Path::new), app_data, &cancelled,
-            |update| progress.send(update).is_ok())
+        let result = disk_benchmark::run(&drive, folder.as_deref().map(Path::new), app_data, &cancelled,
+            |update| progress.send(update).is_ok())?;
+        Ok(result.map(|(volume, measurement)| {
+            let history_saved = disk_benchmark::save(&database, &volume, &measurement).is_ok();
+            disk_benchmark::BenchmarkRun { measurement, history_saved }
+        }))
     }).await;
     *engine.current.lock().map_err(|error| error.to_string())? = None;
     result
+}
+
+#[tauri::command]
+async fn disk_benchmark_history(
+    engine: State<'_, Engine>,
+    drive: String,
+) -> Result<Vec<disk_benchmark::BenchmarkRecord>, String> {
+    let database = engine.database.clone();
+    background(move || {
+        let volume = disk_benchmark::volume_key(&drive)?;
+        disk_benchmark::history(&database, &volume)
+            .map_err(|_| "Не удалось открыть историю замеров.".into())
+    }).await
+}
+
+#[tauri::command]
+async fn check_for_updates(engine: State<'_, Engine>) -> Result<updates::UpdateStatus, String> {
+    let updater = Arc::clone(&engine.updater);
+    background(move || updater.check()).await
+}
+
+#[tauri::command]
+async fn download_update(
+    engine: State<'_, Engine>,
+    progress: Channel<updates::UpdateProgress>,
+) -> Result<(), String> {
+    let updater = Arc::clone(&engine.updater);
+    background(move || updater.download(|update| progress.send(update).is_ok())).await
+}
+
+#[tauri::command]
+async fn install_update(
+    app: tauri::AppHandle,
+    engine: State<'_, Engine>,
+) -> Result<(), updates::InstallError> {
+    {
+        let mut current = engine.current.lock().map_err(|error| error.to_string())?;
+        let measuring = engine.measuring.lock().map_err(|error| error.to_string())?;
+        if current.is_some() || measuring.is_some() || engine.uninstalling.load(Ordering::Acquire) {
+            return Err("Дождись завершения текущей операции перед перезапуском.".into());
+        }
+        *current = Some(DiskOperation::InstallUpdate);
+    }
+    let updater = Arc::clone(&engine.updater);
+    let result = tauri::async_runtime::spawn_blocking(move || updater.install())
+        .await
+        .unwrap_or_else(|error| Err(error.to_string().into()));
+    if result.is_ok() {
+        app.exit(0);
+    } else {
+        *engine.current.lock().map_err(|error| error.to_string())? = None;
+    }
+    result
+}
+
+#[tauri::command]
+async fn update_install_error(engine: State<'_, Engine>) -> Result<Option<String>, String> {
+    let updater = Arc::clone(&engine.updater);
+    background(move || Ok(updater.take_install_error())).await
+}
+
+#[tauri::command]
+async fn open_update_download() -> Result<(), String> {
+    background(updates::open_download).await
 }
 
 #[tauri::command]
@@ -430,8 +501,8 @@ async fn measure_apps(
     let cancelled = Arc::new(AtomicBool::new(false));
     {
         let disk = engine.current.lock().map_err(|error| error.to_string())?;
-        if matches!(disk.as_ref(), Some(DiskOperation::Benchmark(_))) {
-            return Err("Дождись завершения теста скорости.".into());
+        if matches!(disk.as_ref(), Some(DiskOperation::Benchmark(_) | DiskOperation::InstallUpdate)) {
+            return Err("Дождись завершения теста скорости или обновления.".into());
         }
         let mut current = engine.measuring.lock().map_err(|error| error.to_string())?;
         if current.is_some() {
@@ -553,6 +624,7 @@ fn main() {
             cleanup_state::initialize(&cleanup_database)?;
             app.manage(Engine {
                 database,
+                updater: Arc::new(updates::Updater::new(directory.join("updates"))),
                 current: Mutex::new(None),
                 searches: Mutex::new(HashMap::new()),
                 catalog: Mutex::new(apps::Catalog::default()),
@@ -567,6 +639,12 @@ fn main() {
             list_drives,
             disk_health,
             run_disk_benchmark,
+            disk_benchmark_history,
+            check_for_updates,
+            download_update,
+            install_update,
+            update_install_error,
+            open_update_download,
             cancel_disk_benchmark,
             scan_history,
             clear_scan_history,

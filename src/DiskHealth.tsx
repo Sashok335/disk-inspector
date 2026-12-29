@@ -1,7 +1,7 @@
-import { Activity, HardDrive, RefreshCw, X } from "lucide-react";
+import { Activity, ChevronDown, HardDrive, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DiskBenchmarkPanel } from "./DiskBenchmark";
-import { api, count, desktop, driveLabel, size, type DiskHealth, type Drive } from "./data";
+import { api, count, desktop, driveLabel, pathKey, size, type DiskHealth, type Drive } from "./data";
 
 const statuses: Record<DiskHealth["status"], string> = {
   healthy: "В норме", warning: "Предупреждение", unhealthy: "Есть проблема", unknown: "Неизвестно",
@@ -24,29 +24,61 @@ function Reading({ label, value, unit = "" }: { label: string; value: number | n
   </dd></div>;
 }
 
-export function DiskHealthDialog({ volume, benchmarkBlocked, onClose }: {
-  volume: Drive | null; benchmarkBlocked: boolean; onClose: () => void;
+function isVolume({ path }: Drive) {
+  return /^[A-Z]:[\\/]*$/i.test(path);
+}
+
+export function DiskHealthDialog({ volume, drives, benchmarkBlocked, onRefreshDrives, onClose }: {
+  volume: Drive; drives: Drive[]; benchmarkBlocked: boolean; onRefreshDrives: () => Promise<Drive[]>; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
+  const [selected, setSelected] = useState(pathKey(volume.path));
   const [testing, setTesting] = useState(false);
-  const [disks, setDisks] = useState<DiskHealth[] | null>(null);
+  const [disks, setDisks] = useState<DiskHealth[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const letter = volume ? driveLabel(volume.path) : "";
-  const matches = (disk: DiskHealth) => disk.volumes.includes(letter);
-  const knownVolume = disks?.some(matches);
-  const ordered = disks?.slice().sort((a, b) => Number(matches(b)) - Number(matches(a)));
+  const choices = drives.filter(isVolume);
+  const drive = choices.find(({ path }) => pathKey(path) === selected) ?? choices[0];
+  const selectedKey = drive ? pathKey(drive.path) : null;
+  const letter = drive ? driveLabel(drive.path) : "";
+  const disk = disks.find(({ volumes }) => volumes.includes(letter));
+  const bus = disk ? busNames[disk.bus] ?? disk.bus : "";
+  const related = disk && disk.volumes.length > 1 ? `Разделы ${disk.volumes.join(", ")}` : null;
+  const capacity = disk?.bytes != null ? size(disk.bytes)
+    : drive?.total != null ? `Раздел ${size(drive.total)}` : null;
+  const meta = [bus, capacity, related].filter(Boolean).join(" · ");
+  const readings = disk && [
+    { label: "Температура", value: disk.temperature, unit: " °C" },
+    { label: "Износ", value: disk.wear, unit: "%" },
+    { label: "Время работы", value: disk.powerOnHours, unit: " ч" },
+    { label: "Неисправленные ошибки чтения", value: disk.readErrors },
+    { label: "Неисправленные ошибки записи", value: disk.writeErrors },
+  ];
+  const showReadings = disk && !disk.counterAccessDenied && readings?.some(({ value }) => value !== null);
 
-  async function refresh() {
+  async function refresh(refreshVolumes = false) {
     if (pending.current) return;
     pending.current = true;
     setLoading(true);
     setError(null);
     try {
-      setDisks(desktop ? await api.diskHealth() : demoDisks);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      const [health, volumes] = await Promise.allSettled([
+        desktop ? api.diskHealth() : Promise.resolve(demoDisks),
+        refreshVolumes ? onRefreshDrives() : Promise.resolve(drives),
+      ]);
+      if (health.status === "fulfilled") setDisks(health.value);
+      else setDisks([]);
+      if (volumes.status === "fulfilled") {
+        const available = volumes.value.filter(isVolume);
+        setSelected((previous) => available.some(({ path }) => pathKey(path) === previous)
+          ? previous : available[0] ? pathKey(available[0].path) : previous);
+      }
+      const problems = [
+        health.status === "rejected" && `Не удалось обновить состояние накопителей. ${String(health.reason)}`,
+        volumes.status === "rejected" && `Не удалось обновить список дисков. ${String(volumes.reason)}`,
+      ].filter(Boolean);
+      setError(problems.join(" · ") || null);
     } finally {
       pending.current = false;
       setLoading(false);
@@ -55,10 +87,9 @@ export function DiskHealthDialog({ volume, benchmarkBlocked, onClose }: {
 
   useEffect(() => {
     const element = dialog.current;
-    if (!element || !volume) return;
-    if (!element.open) element.showModal();
+    if (element && !element.open) element.showModal();
     void refresh();
-  }, [volume]);
+  }, []);
 
   return <dialog ref={dialog} className="uninstall-dialog disk-health-dialog"
     aria-labelledby="disk-health-heading" onClose={onClose}
@@ -66,50 +97,39 @@ export function DiskHealthDialog({ volume, benchmarkBlocked, onClose }: {
     <header className="disk-health-header">
       <span className="disk-health-icon"><Activity size={21} aria-hidden="true" /></span>
       <div>
-        <h2 id="disk-health-heading">Состояние накопителей</h2>
-        <p>{desktop ? "Показатели, которые сообщает Windows" : "Демонстрационные показатели"}</p>
+        <h2 id="disk-health-heading">Состояние накопителя</h2>
+        {!desktop && <p>Демонстрационные данные</p>}
       </div>
-      <button type="button" className="icon-button" aria-label="Закрыть состояние накопителей" autoFocus disabled={testing}
+      <button type="button" className="icon-button" aria-label="Закрыть состояние накопителя" autoFocus disabled={testing}
         onClick={() => dialog.current?.close()}><X size={18} aria-hidden="true" /></button>
     </header>
-    {volume && <DiskBenchmarkPanel key={volume.path} drive={volume.path} blocked={benchmarkBlocked}
-      onRunningChange={setTesting} />}
-    {loading && <p className="health-message" role="status">Получаю сведения о накопителях…</p>}
-    {error && <p className="health-message health-error" role="alert">
-      {error}{disks?.length ? " Показаны предыдущие данные." : ""}
-    </p>}
-    {!loading && !error && disks?.length === 0 && <p className="health-message" role="status">Windows не вернула список накопителей.</p>}
-    {!loading && !error && disks?.length && !knownVolume ? <p className="health-message">
-      Windows не связала раздел {letter} с накопителем из списка.
-    </p> : null}
-    <div className="hardware-disks" aria-busy={loading}>
-      {ordered?.map((disk) => {
-        const bus = busNames[disk.bus] ?? disk.bus;
-        const meta = [bus, disk.bytes ? size(disk.bytes) : null, disk.volumes.join(", ")].filter(Boolean).join(" · ");
-        return <article key={disk.number} className={matches(disk) ? "hardware-disk current" : "hardware-disk"}>
-          <div className="hardware-heading">
-            <HardDrive size={19} aria-hidden="true" />
-            <div><h3>{disk.model || `Диск ${disk.number}`}</h3>
-              <span>{meta || `Диск ${disk.number}`}</span></div>
-            <span className={`health-status ${disk.status}`}>{statuses[disk.status]}</span>
-          </div>
-          {disk.counterAccessDenied && <p className="hardware-access">
-            Windows ограничила доступ к счётчикам этого накопителя.
-          </p>}
-          <dl className="hardware-readings">
-            <Reading label="Температура" value={disk.temperature} unit=" °C" />
-            <Reading label="Износ" value={disk.wear} unit="%" />
-            <Reading label="Время работы" value={disk.powerOnHours} unit=" ч" />
-            <Reading label="Неисправленные ошибки чтения" value={disk.readErrors} />
-            <Reading label="Неисправленные ошибки записи" value={disk.writeErrors} />
-          </dl>
-        </article>;
-      })}
+    <div className="disk-health-selector" role="group" aria-label="Выбрать диск">
+      {choices.map((choice) => <button key={choice.path} type="button" disabled={testing || loading}
+        aria-label={`Выбрать диск ${driveLabel(choice.path)}`} aria-pressed={pathKey(choice.path) === selectedKey}
+        onClick={() => setSelected(pathKey(choice.path))}>
+        <HardDrive size={15} aria-hidden="true" />{driveLabel(choice.path)}
+      </button>)}
     </div>
-    <footer className="dialog-actions">
-      <button type="button" className="button secondary" onClick={() => void refresh()} disabled={loading || testing}>
-        <RefreshCw size={16} aria-hidden="true" /> Обновить
-      </button>
-    </footer>
+    <div className="selected-disk" aria-busy={loading}>
+      <div>
+        <h3>{disk?.model || drive?.label || "Нет доступных дисков"}</h3>
+        {meta && <p>{meta}</p>}
+      </div>
+      {disk && disk.status !== "unknown" && <span className={`health-status ${disk.status}`} title="Статус Windows">
+        {statuses[disk.status]}
+      </span>}
+      {desktop && <button type="button" className="icon-button" disabled={loading || testing}
+        aria-label="Обновить состояние накопителя" title="Обновить состояние накопителя"
+        onClick={() => void refresh(true)}><RefreshCw size={16} aria-hidden="true" /></button>}
+    </div>
+    {error && <p className="health-message" role="status">{error}</p>}
+    {drive && <DiskBenchmarkPanel key={drive.path} drive={drive.path} blocked={benchmarkBlocked || loading}
+      onRunningChange={setTesting} blockReason={loading ? "Обновляю данные о накопителях." : undefined} />}
+    {showReadings && <details className="disk-counters" key={`counters:${drive.path}`}>
+      <summary>Показатели Windows <ChevronDown size={16} aria-hidden="true" /></summary>
+      <dl className="hardware-readings">
+        {readings?.map((reading) => reading.value !== null && <Reading key={reading.label} {...reading} />)}
+      </dl>
+    </details>}
   </dialog>;
 }

@@ -1,21 +1,17 @@
 use super::{Catalog, InstalledApp, Location, RemovalResult};
-use crate::platform;
+use crate::platform::{self, powershell, system_directory};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     io,
-    os::windows::{
-        ffi::{OsStrExt, OsStringExt},
-        process::CommandExt,
-    },
+    os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf, Prefix},
-    process::Command,
     ptr,
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_CANCELLED, ERROR_ELEVATION_REQUIRED},
-    System::Threading::{GetExitCodeProcess, WaitForSingleObject, CREATE_NO_WINDOW, INFINITE},
+    System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE},
     UI::Shell::{
         CommandLineToArgvW, ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
         SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -32,26 +28,6 @@ pub(super) enum Removal {
         args: Vec<OsString>,
     },
     Packaged(String),
-}
-
-fn system_directory() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("System32")
-}
-
-fn powershell(script: &str) -> Command {
-    let mut command =
-        Command::new(system_directory().join(r"WindowsPowerShell\v1.0\powershell.exe"));
-    command.creation_flags(CREATE_NO_WINDOW).args([
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        script,
-    ]);
-    command
 }
 
 fn expand(text: &str) -> String {

@@ -4,6 +4,8 @@ mod apps;
 mod classify;
 mod cleanup;
 mod cleanup_state;
+mod disk_benchmark;
+mod disk_health;
 mod games;
 mod model;
 #[cfg(windows)]
@@ -23,9 +25,15 @@ use std::{
 };
 use tauri::{ipc::Channel, Manager, State};
 
+enum DiskOperation {
+    Scan(Arc<AtomicBool>),
+    Benchmark(Arc<AtomicBool>),
+    ClearHistory,
+}
+
 struct Engine {
     database: PathBuf,
-    current: Mutex<Option<Arc<AtomicBool>>>,
+    current: Mutex<Option<DiskOperation>>,
     searches: Mutex<HashMap<String, Arc<AtomicBool>>>,
     catalog: Mutex<apps::Catalog>,
     games: Mutex<Vec<games::Game>>,
@@ -45,6 +53,49 @@ async fn background<T: Send + 'static>(
 #[tauri::command]
 async fn list_drives() -> Result<Vec<Drive>, String> {
     background(|| Ok(platform::drives())).await
+}
+
+#[tauri::command]
+async fn disk_health() -> Result<Vec<disk_health::DiskHealth>, String> {
+    background(disk_health::read).await
+}
+
+#[tauri::command]
+async fn run_disk_benchmark(
+    engine: State<'_, Engine>,
+    drive: String,
+    folder: Option<String>,
+    progress: Channel<disk_benchmark::Progress>,
+) -> Result<Option<disk_benchmark::Benchmark>, String> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    {
+        let mut current = engine.current.lock().map_err(|error| error.to_string())?;
+        if current.is_some() {
+            return Err("Дождись завершения текущей операции с диском.".into());
+        }
+        let measuring = engine.measuring.lock().map_err(|error| error.to_string())?;
+        if measuring.is_some() {
+            return Err("Дождись завершения замера приложений.".into());
+        }
+        *current = Some(DiskOperation::Benchmark(Arc::clone(&cancelled)));
+    }
+    let database = engine.database.clone();
+    let result = background(move || {
+        let app_data = database.parent().ok_or("Не найдена папка данных Disk Inspector.")?;
+        disk_benchmark::run(&drive, folder.as_deref().map(Path::new), app_data, &cancelled,
+            |update| progress.send(update).is_ok())
+    }).await;
+    *engine.current.lock().map_err(|error| error.to_string())? = None;
+    result
+}
+
+#[tauri::command]
+fn cancel_disk_benchmark(engine: State<'_, Engine>) -> Result<(), String> {
+    let current = engine.current.lock().map_err(|error| error.to_string())?;
+    if let Some(DiskOperation::Benchmark(flag)) = current.as_ref() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -90,8 +141,8 @@ fn cancel_report_search(engine: State<'_, Engine>, request_id: String) {
 async fn clear_scan_history(engine: State<'_, Engine>) -> Result<usize, String> {
     {
         let mut current = engine.current.lock().map_err(|error| error.to_string())?;
-        if current.is_some() { return Err("Дождись завершения текущего сканирования.".into()); }
-        *current = Some(Arc::new(AtomicBool::new(false)));
+        if current.is_some() { return Err("Дождись завершения текущей операции с диском.".into()); }
+        *current = Some(DiskOperation::ClearHistory);
     }
     let database = engine.database.clone();
     let result = background(move || store::clear_history(&database).map_err(|error| error.to_string())).await;
@@ -157,9 +208,9 @@ async fn scan_folder(
     {
         let mut current = engine.current.lock().map_err(|error| error.to_string())?;
         if current.is_some() {
-            return Err("Дождись завершения сканирования или очистки истории.".into());
+            return Err("Дождись завершения текущей операции с диском.".into());
         }
-        *current = Some(Arc::clone(&cancelled));
+        *current = Some(DiskOperation::Scan(Arc::clone(&cancelled)));
     }
     let database = engine.database.clone();
     let result = background(move || {
@@ -183,7 +234,7 @@ async fn scan_folder(
 #[tauri::command]
 fn cancel_scan(engine: State<'_, Engine>) -> Result<(), String> {
     let current = engine.current.lock().map_err(|error| error.to_string())?;
-    if let Some(flag) = current.as_ref() {
+    if let Some(DiskOperation::Scan(flag)) = current.as_ref() {
         flag.store(true, Ordering::Relaxed);
     }
     Ok(())
@@ -378,6 +429,10 @@ async fn measure_apps(
         .clone();
     let cancelled = Arc::new(AtomicBool::new(false));
     {
+        let disk = engine.current.lock().map_err(|error| error.to_string())?;
+        if matches!(disk.as_ref(), Some(DiskOperation::Benchmark(_))) {
+            return Err("Дождись завершения теста скорости.".into());
+        }
         let mut current = engine.measuring.lock().map_err(|error| error.to_string())?;
         if current.is_some() {
             return Err("Измерение размеров приложений уже запущено.".into());
@@ -510,6 +565,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             list_drives,
+            disk_health,
+            run_disk_benchmark,
+            cancel_disk_benchmark,
             scan_history,
             clear_scan_history,
             search_reports,

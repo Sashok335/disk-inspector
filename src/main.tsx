@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
+  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
   Folder, FolderOpen, Gamepad2, Gauge, GitCompareArrows, HardDrive, Info, ListPlus, RefreshCw, ScanLine, Search,
   Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
@@ -9,13 +9,14 @@ import {
 } from "react";
 import {
   api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoFolderAt, demoHistory, demoReportFolder, demoScan,
-  desktop, pathKey, recentReport, reportSource, scanDate, size, type CategoryTotal, type Drive, type Entry, type FolderView,
+  desktop, driveLabel, pathKey, recentReport, reportSource, scanDate, size, type CategoryTotal, type Drive, type Entry, type FolderView,
   type JournalEntry, type LibraryGame,
   type Progress, type Scan,
 } from "./data";
 import { Treemap } from "./Treemap";
 import { SunburstMap } from "./Sunburst";
 import { StorageOverview } from "./StorageOverview";
+import { DiskHealthDialog } from "./DiskHealth";
 import { Inspector, ObjectDrawer } from "./Inspector";
 import { Appearance, useAppearance } from "./Appearance";
 import { Applications } from "./Applications";
@@ -75,6 +76,7 @@ function IconButton({ label, children, onClick, disabled, shortcut }: {
 function App() {
   const appearance = useAppearance();
   const [drives, setDrives] = useState<Drive[]>(desktop ? [] : [demoDrive]);
+  const [healthVolume, setHealthVolume] = useState<Drive | null>(null);
   const [targetPath, setTargetPath] = useState(desktop ? "" : demoDrive.path);
   const target = useRef({ path: targetPath, followLatest: true });
   const [loadingStorage, setLoadingStorage] = useState(desktop);
@@ -90,6 +92,8 @@ function App() {
   const [folderId, setFolderId] = useState(demoScan.rootId);
   const [folderTrail, setFolderTrail] = useState<FolderTrail>({ back: [], forward: [] });
   const folderVisit = useRef(0);
+  const mapLocation = useRef<HTMLButtonElement>(null);
+  const focusFolder = useRef<number | null>(null);
   const [viewResult, setViewResult] = useState<{ key: string; folder: FolderView } | null>(null);
   const [mapResult, setMapResult] = useState<{ key: string; folder: FolderView } | null>(null);
   const [viewFailure, setViewFailure] = useState<{ key: string; message: string } | null>(null);
@@ -143,6 +147,7 @@ function App() {
   const view = reportReady ? viewResult.folder : demoRoot;
   const unfiltered = mapResult?.key === mapKey ? mapResult.folder : null;
   const mapFolderPath = unfiltered && (unfiltered.folder.id === scan.rootId ? reportSource(scan) : unfiltered.folder.path);
+  const largest = unfiltered?.largestFolders ?? [];
   const viewError = viewFailure?.key === viewKey ? viewFailure.message : null;
   const totals = demo ? demoCategories : categoryResult?.report === scan.id ? categoryResult.totals : [];
   const filtering = searchKey.trim().length > 0 || category !== null;
@@ -243,6 +248,13 @@ function App() {
     return () => { active = false; };
   }, [activeReport, demo, scan.id, folderId, searchKey, category, limit, viewKey, mapKey, filtering]);
 
+  useLayoutEffect(() => {
+    if (unfiltered && unfiltered.folder.id === focusFolder.current) {
+      focusFolder.current = null;
+      mapLocation.current?.focus();
+    }
+  }, [unfiltered]);
+
   function showFolder(folder: number, changed = true) {
     if (changed) folderVisit.current++;
     setFolderId(folder);
@@ -306,8 +318,13 @@ function App() {
     };
   }, [tab]);
 
+  function openFolder(folder: number) {
+    if (folder !== folderId) focusFolder.current = folder;
+    enter(folder);
+  }
+
   function openEntry(entry: Entry) {
-    if (entry.directory) enter(entry.id);
+    if (entry.directory) openFolder(entry.id);
     else selectEntry(entry);
   }
 
@@ -565,6 +582,59 @@ function App() {
   const elapsed = duration < 1000
     ? `${count(duration)} мс`
     : `${count(Math.round(duration / 1000))} с`;
+  const scanLabel = !targetPath ? "Выбрать папку"
+    : capacity && /^[A-Z]:[\\/]*$/i.test(capacity.path) ? `Сканировать ${driveLabel(capacity.path)}`
+    : activeReport ? "Пересканировать папку" : "Сканировать папку";
+  const scanActions = <>
+    {busy ? <button type="button" className="button primary" onClick={() => void cancel()} disabled={cancelling}>
+      <X size={16} aria-hidden="true" /> {cancelling ? "Останавливаю…" : "Остановить"}
+    </button> : <button type="button" className="button primary" disabled={picking || loadingStorage}
+      title={targetPath || undefined} onClick={scanSelectedPath}>
+      {targetPath ? <ScanLine size={17} aria-hidden="true" /> : <FolderOpen size={16} aria-hidden="true" />} {scanLabel}
+    </button>}
+    {targetPath && <button type="button" className="button secondary" onClick={() => void chooseFolder()}
+      disabled={busy || picking || loadingStorage}><FolderOpen size={16} aria-hidden="true" /> Выбрать папку</button>}
+  </>;
+  const driveList = <>
+    <div className="drive-heading">
+      <h2 className={activeReport ? "side-heading" : undefined}>{activeReport ? "Диски" : "Что сканировать?"}</h2>
+      {desktop && <IconButton label="Обновить список дисков" disabled={loadingStorage || refreshingDrives}
+        onClick={() => void refreshDrives()}><RefreshCw size={15} aria-hidden="true" /></IconButton>}
+    </div>
+    <div className="drive-list">
+      {loadingStorage && <p className="quiet" role="status">Получаю список дисков…</p>}
+      {!loadingStorage && drives.length === 0 && <p className="quiet">Доступных дисков нет. Можно выбрать папку.</p>}
+      {drives.map((drive) => {
+        const active = pathKey(drive.path) === pathKey(activeVolume?.path ?? "");
+        const { total, free } = drive;
+        const percent = total && free !== null ? Math.min(100, Math.max(0, total - free) * 100 / total) : null;
+        return (
+          <div className={active ? "drive-card active" : "drive-card"} key={drive.path}>
+            <button type="button" className="drive" title={drive.path}
+              onClick={() => chooseDrive(drive)} aria-pressed={active}>
+              <span className="drive-title"><span className="drive-icon"><HardDrive size={17} aria-hidden="true" /></span>
+                <strong>{drive.label}</strong></span>
+              {percent !== null && <span className="usage-track"><span style={{ width: `${percent}%` }} /></span>}
+              <span className="drive-caption">{free === null ? "Свободное место неизвестно" : `Свободно ${size(free)}`}</span>
+            </button>
+            {isWindows && /^[A-Z]:/i.test(drive.path) && <button type="button" className="drive-health"
+              aria-haspopup="dialog" aria-label={`Состояние диска ${driveLabel(drive.path)}`} onClick={() => setHealthVolume(drive)}>
+              <Activity size={14} aria-hidden="true" /> Состояние
+            </button>}
+          </div>
+        );
+      })}
+    </div>
+  </>;
+  const largestFolders = largest.length > 0 && <section className="panel largest-folders">
+    <div className="panel-heading"><h2>Крупнейшие папки</h2></div>
+    <ul>{largest.map((entry) => <li key={entry.id}>
+      <button type="button" title={entry.path} onClick={() => openFolder(entry.id)}>
+        <Folder size={16} aria-hidden="true" /><span>{entry.name}</span>
+        <strong>{size(entry.bytes)}</strong><ChevronRight size={14} aria-hidden="true" />
+      </button>
+    </li>)}</ul>
+  </section>;
   const noticeAction = notice?.action;
   const noticePanel = notice && (
     <div className={notice.error ? "notice error" : "notice"} role={notice.error ? "alert" : "status"}>
@@ -644,9 +714,6 @@ function App() {
         <Brand compact />
         <div className="toolbar-route">
           <strong>{tabLabels[tab]}</strong>
-          {tab === "disk" && targetPath && <><ChevronRight size={14} aria-hidden="true" />
-            <button type="button" className="path-link" title={targetPath} aria-label={`Открыть папку ${targetPath}`}
-              onClick={() => void revealFolder(targetPath)}><code>{targetPath}</code><ArrowUpRight size={14} aria-hidden="true" /></button></>}
         </div>
         {tab !== "settings" && <div className="title-actions">
           <span className={showingDemo ? "state-pill demo" : "state-pill"}>
@@ -664,27 +731,13 @@ function App() {
                 <Gauge size={17} /> Измерить размеры
               </button>
             )
-          ) : tab === "disk" ? <>
-          <button type="button" className="button secondary" onClick={() => void chooseFolder()} disabled={busy || picking || loadingStorage}>
-            <FolderOpen size={16} /> Выбрать папку
-          </button>
-          {busy ? (
-            <button type="button" className="button primary" onClick={() => void cancel()} disabled={cancelling}>
-              <X size={16} /> {cancelling ? "Останавливаю…" : "Остановить"}
-            </button>
-          ) : (
-            <button type="button" className="button primary" disabled={picking || loadingStorage}
-              title={targetPath || undefined} onClick={scanSelectedPath}>
-              <ScanLine size={17} /> {capacity && /^[A-Z]:[\\/]*$/i.test(capacity.path)
-                ? `Сканировать ${capacity.path.slice(0, 2).toUpperCase()}` : activeReport ? "Повторить сканирование" : "Сканировать"}
-            </button>
-          )}</> : null}
+          ) : tab === "disk" && activeReport ? scanActions : null}
         </div>}
       </header>
 
       <div className="workspace">
         <aside className="sidebar" aria-label="Навигация">
-          <div className={tab === "disk" ? "side-content with-drives" : "side-content"}>
+          <div className={tab === "disk" && (activeReport || history.length) ? "side-content with-drives" : "side-content"}>
             <Brand />
             <nav className="sections" aria-label="Разделы">
               <button type="button" aria-current={tab === "disk" ? "page" : undefined} onClick={() => navigate("disk")}>
@@ -710,28 +763,7 @@ function App() {
               </button>
             </nav>
             {tab === "disk" && <>
-            <div className="drive-heading"><h2 className="side-heading">Диски</h2>
-              {desktop && <IconButton label="Обновить список дисков" disabled={loadingStorage || refreshingDrives}
-                onClick={() => void refreshDrives()}><RefreshCw size={15} /></IconButton>}</div>
-            <div className="drive-list">
-              {loadingStorage && <p className="quiet" role="status">Получаю список дисков…</p>}
-              {!loadingStorage && drives.length === 0 && <p className="quiet">Доступных дисков нет. Можно выбрать папку.</p>}
-              {drives.map((drive) => {
-                const active = drive.path === activeVolume?.path;
-                const { total, free } = drive;
-                const known = total !== null && free !== null;
-                const percent = known && total > 0 ? Math.max(0, total - free) / total * 100 : 0;
-                return (
-                  <button type="button" key={drive.path} className={active ? "drive active" : "drive"}
-                    title={drive.path} onClick={() => chooseDrive(drive)} aria-pressed={active}>
-                    <span className="drive-title"><span className="drive-icon"><HardDrive size={17} /></span>
-                      <strong>{drive.label}</strong></span>
-                    {known && <span className="usage-track"><span style={{ width: `${percent}%` }} /></span>}
-                    <span className="drive-caption">{free === null ? "Свободное место неизвестно" : `Свободно ${size(free)}`}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {activeReport && driveList}
             {history.length > 0 && <details className="scan-history">
               <summary><Clock3 size={15} aria-hidden="true" /> История сканов <ChevronDown size={14} aria-hidden="true" /></summary>
               <div className="history">
@@ -792,10 +824,7 @@ function App() {
             <ArrowLeft size={16} /> К результатам
           </button>}
           <div className="page-heading storage-heading">
-            <div><h1>Обзор хранилища</h1>{targetPath && <button className="volume-path path-link" title={targetPath} type="button"
-              aria-label={`Открыть папку ${targetPath}`} onClick={() => void revealFolder(targetPath)}>
-              <HardDrive size={16} aria-hidden="true" /><span>{targetPath}</span><ArrowUpRight size={14} aria-hidden="true" />
-            </button>}</div>
+            <h1>Обзор хранилища</h1>
             {activeReport && !demo && <span className="scan-date"><Clock3 size={14} />{scanDate(scan.createdAt)}</span>}
           </div>
 
@@ -816,22 +845,18 @@ function App() {
             </div>
           )}
 
-          <StorageOverview scan={summaryReport} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
           {!activeReport ? <>
-            <div className="panel tool-empty">
-              <p role="status">{loadingStorage ? "Загружаю диски и историю…" : scanningSelected ? "Готовлю отчёт по выбранному пути…"
-                : targetPath ? "Для этого диска или папки пока нет отчёта" : "Выбери диск или папку"}</p>
-              {!loadingStorage && !scanningSelected && <p>{busy ? "Вернись к этому диску после завершения текущего сканирования."
-                : "После сканирования здесь появятся карта и список файлов."}</p>}
-              {!busy && !loadingStorage && <div className="empty-actions">
-                {targetPath && <button className="button primary" type="button" disabled={picking} onClick={scanSelectedPath}>
-                  <ScanLine size={16} /> Сканировать выбранный путь
-                </button>}
-                <button className={`button ${targetPath ? "secondary" : "primary"}`} type="button" disabled={picking}
-                  onClick={() => void chooseFolder()}><FolderOpen size={16} /> Выбрать папку</button>
-              </div>}
-            </div>
+            <section className="panel storage-start">
+              {driveList}
+              <div className="start-actions">
+                {!loadingStorage && targetPath && !capacity && <span className="start-target" title={targetPath}>{targetPath}</span>}
+                <div>{scanActions}</div>
+              </div>
+            </section>
+            <StorageOverview scan={null} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
           </> : <>
+          <StorageOverview scan={summaryReport} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
+          {compact && largestFolders}
 
           <section className="panel map-panel">
             <div className="panel-heading map-heading">
@@ -844,13 +869,23 @@ function App() {
                     <ArrowRight size={17} aria-hidden="true" />
                   </IconButton>
                 </div>
-                <div><h2>Карта диска</h2><p className="quiet">{appearance.chart === "sunburst" ? "Сектора показывают объём и вложенность" : "Площадь блока показывает размер"}</p></div>
+                <div className="folder-context">
+                  <h2>Карта папки</h2>
+                  {mapFolderPath && <nav aria-label="Путь к папке" className="breadcrumbs">
+                    {unfiltered.breadcrumbs.map((folder) => (
+                      <span key={folder.id}><button type="button" onClick={() => openFolder(folder.id)}
+                        title={folder.path}>{folder.name}</button><ChevronRight size={13} aria-hidden="true" /></span>
+                    ))}
+                    <button className="map-location path-link" ref={mapLocation} type="button"
+                      title={mapFolderPath} aria-label={`Открыть папку ${mapFolderPath} в файловом менеджере`}
+                      onClick={() => void revealFolder(mapFolderPath)}>
+                      {unfiltered.breadcrumbs.length ? unfiltered.folder.name : mapFolderPath}
+                      <ArrowUpRight size={13} aria-hidden="true" />
+                    </button>
+                  </nav>}
+                </div>
               </div>
               {mapFolderPath && <div className="map-actions">
-                <button className="map-location path-link" type="button" title={mapFolderPath}
-                  aria-label={`Открыть папку ${mapFolderPath}`} onClick={() => void revealFolder(mapFolderPath)}>
-                  <Folder size={15} aria-hidden="true" /><span>{mapFolderPath}</span><ArrowUpRight size={14} aria-hidden="true" />
-                </button>
                 <button className="button secondary map-refresh" type="button" disabled={busy || picking || loadingStorage}
                   title={`Пересканировать ${mapFolderPath}`} onClick={() => void startScan(mapFolderPath, true)}>
                   <RefreshCw size={15} aria-hidden="true" /> Обновить папку
@@ -892,15 +927,6 @@ function App() {
                   </button>
                 </>}
               </div>
-              {!filtering && (
-                <nav aria-label="Путь к папке" className="breadcrumbs">
-                  {view.breadcrumbs.map((folder) => (
-                    <span key={folder.id}><button type="button" onClick={() => enter(folder.id)}
-                      title={folder.path}>{folder.name}</button><ChevronRight size={13} /></span>
-                  ))}
-                  <strong title={view.folder.path}>{view.folder.name}</strong>
-                </nav>
-              )}
             </div>
             <div className="table-scroll">
               <table>
@@ -912,10 +938,9 @@ function App() {
                     const appOwner = !demo || !desktop ? findOwner(ownership, entry.path) : undefined;
                     const Icon = entry.directory ? Folder : File;
                     return (
-                      <tr key={entry.id} className={entry.id === selected?.id ? "selected" : undefined}
-                        onDoubleClick={() => openEntry(entry)}>
+                      <tr key={entry.id} className={entry.id === selected?.id ? "selected" : undefined}>
                         <td><button className="item-name" type="button" title={entry.path}
-                          onClick={() => selectEntry(entry)} aria-pressed={entry.id === selected?.id}>
+                          onClick={() => openEntry(entry)} aria-pressed={entry.directory ? undefined : entry.id === selected?.id}>
                           <Icon size={16} aria-hidden="true" /><span>{entry.name}
                             {filtering && <code className="filtered-path">{entry.path}</code>}</span></button></td>
                         <td><span className="table-category" title={appOwner ? `${info.label} · ${appOwner.app.name}` : info.label}>
@@ -923,8 +948,8 @@ function App() {
                           {appOwner && <small>{appOwner.app.name}</small>}</span></td>
                         <td className="numeric">{recycled.has(`${scan.id}:${entry.id}`) ? "В Корзине" : size(entry.bytes)}</td>
                         <td className="open-column">{entry.directory && (
-                          <IconButton label={`Открыть папку ${entry.name}`} onClick={() => enter(entry.id)}>
-                            <ChevronRight size={17} /></IconButton>
+                          <IconButton label={`Сведения о папке ${entry.name}`} onClick={() => selectEntry(entry)}>
+                            <Info size={17} aria-hidden="true" /></IconButton>
                         )}</td>
                       </tr>
                     );
@@ -946,8 +971,9 @@ function App() {
         </main>
 
         {activeReport && <Inspector className="storage-inspector" label="Сведения об отчёте">
-          <section className="panel category-panel">
-            <div className="panel-heading"><div className="panel-title"><h2>По категориям</h2><p className="quiet">Объём по всему отчёту</p></div></div>
+          {!compact && largestFolders}
+          <details className="panel category-panel">
+            <summary><span>По категориям</span><ChevronDown size={16} aria-hidden="true" /></summary>
             <div className="category-chart">
               {totals.filter((item) => item.bytes > 0).map((item) => (
                 <span key={item.category} style={{ "--category-color": categories[item.category]?.color ?? categories.other.color,
@@ -972,13 +998,15 @@ function App() {
               {totals.length === 0 && <p className="quiet">{demo ? "Данных о файлах пока нет"
                 : categoryResult?.report !== scan.id ? "Загружаю категории…" : categoryResult.error ? `Категории недоступны · ${categoryResult.error}` : "Данных о файлах пока нет"}</p>}
             </div>
-          </section>
+          </details>
 
           {!compact && detailsPanel}
         </Inspector>}
         {compact && <ObjectDrawer open={showingDrawer} onClose={() => setDrawerOpen(false)}>{detailsPanel}</ObjectDrawer>}
         </>}
       </div>
+      {isWindows && <DiskHealthDialog volume={healthVolume} benchmarkBlocked={busy || application.measuring}
+        onClose={() => setHealthVolume(null)} />}
       {desktop && <dialog ref={historyDialog} className="uninstall-dialog" aria-labelledby="history-confirm-heading">
         <div className="dialog-header"><div className="dialog-icon"><Clock3 size={20} aria-hidden="true" /></div></div>
         <h2 id="history-confirm-heading">Очистить историю сканов?</h2>

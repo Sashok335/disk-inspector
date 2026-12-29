@@ -2,6 +2,22 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
 export type Drive = { path: string; label: string; total: number | null; free: number | null };
+export type BenchmarkProgress = { phase: "writing" | "reading"; completedBytes: number; totalBytes: number };
+export type Benchmark = { bytes: number; writeMbPerSecond: number; readMbPerSecond: number };
+export type DiskHealth = {
+  number: number;
+  model: string | null;
+  bus: string;
+  bytes: number | null;
+  volumes: string[];
+  status: "healthy" | "warning" | "unhealthy" | "unknown";
+  counterAccessDenied: boolean;
+  temperature: number | null;
+  wear: number | null;
+  powerOnHours: number | null;
+  readErrors: number | null;
+  writeErrors: number | null;
+};
 export type Progress = {
   files: number;
   folders: number;
@@ -35,7 +51,7 @@ export type Entry = {
   shared: boolean;
 };
 export type CategoryTotal = { category: string; bytes: number };
-export type FolderView = { folder: Entry; breadcrumbs: Entry[]; items: Entry[]; matching: number };
+export type FolderView = { folder: Entry; breadcrumbs: Entry[]; largestFolders: Entry[]; items: Entry[]; matching: number };
 export type MapBranch = { entry: Entry; children: MapBranch[] };
 export type EntryChange = { before: Entry | null; after: Entry | null };
 export type Comparison = { changes: EntryChange[]; hasMore: boolean };
@@ -81,6 +97,10 @@ export function driveLabel(path: string) {
 }
 export const api = {
   drives: () => invoke<Drive[]>("list_drives"),
+  diskHealth: () => invoke<DiskHealth[]>("disk_health"),
+  benchmark: (drive: string, folder: string | null, onProgress: (progress: BenchmarkProgress) => void) =>
+    invoke<Benchmark | null>("run_disk_benchmark", { drive, folder, progress: new Channel(onProgress) }),
+  cancelBenchmark: () => invoke<void>("cancel_disk_benchmark"),
   history: () => invoke<Scan[]>("scan_history"),
   clearHistory: () => invoke<number>("clear_scan_history"),
   search: (requestId: string, search: string, append: (hits: SearchHit[]) => void) =>
@@ -236,7 +256,8 @@ export function demoFolder(folderId: number, search: string, category: string | 
     return item.parentId !== null && item.name.toLowerCase().includes(key)
       && (!category || classification(item.rule).category === category);
   }).sort((a, b) => b.bytes - a.bytes);
-  return { folder, breadcrumbs, matching: items.length, items: items.slice(0, limit) };
+  const largestFolders = key || category ? [] : items.filter((item) => item.directory && item.bytes > 0).slice(0, 3);
+  return { folder, breadcrumbs, largestFolders, matching: items.length, items: items.slice(0, limit) };
 }
 
 export function demoFolderAt(path: string) {
@@ -275,6 +296,7 @@ export function demoReportFolder(scanId: number, folderId: number, search: strin
   if (scanId !== -1) return view;
   const items = view.items.flatMap((entry) => demoEarlier(entry) ?? []);
   return { ...view, folder: demoEarlier(view.folder) ?? view.folder, items,
+    largestFolders: view.largestFolders.flatMap((entry) => demoEarlier(entry) ?? []).sort((a, b) => b.bytes - a.bytes),
     matching: view.matching - (items.length < view.items.length ? 1 : 0) };
 }
 

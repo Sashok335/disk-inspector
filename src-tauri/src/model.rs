@@ -50,7 +50,7 @@ pub struct ScanTimings {
     pub usn_available: Option<bool>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub id: i64,
@@ -77,6 +77,7 @@ pub struct CategoryTotal {
 pub struct FolderView {
     pub folder: Entry,
     pub breadcrumbs: Vec<Entry>,
+    pub largest_folders: Vec<Entry>,
     pub items: Vec<Entry>,
     pub matching: usize,
 }

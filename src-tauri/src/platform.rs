@@ -194,6 +194,33 @@ pub fn usage(path: &Path, meta: &Metadata) -> Usage {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn system_directory() -> std::path::PathBuf {
+    use std::path::PathBuf;
+
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+}
+
+#[cfg(windows)]
+pub(crate) fn powershell(script: &str) -> std::process::Command {
+    use std::{os::windows::process::CommandExt, process::Command};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let mut command =
+        Command::new(system_directory().join(r"WindowsPowerShell\v1.0\powershell.exe"));
+    command.creation_flags(CREATE_NO_WINDOW).args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        script,
+    ]);
+    command
+}
+
 pub fn reveal(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err("Объект больше не существует.".into());

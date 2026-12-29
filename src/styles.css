@@ -71,10 +71,8 @@ svg.lucide { flex-shrink: 0; stroke-width: 1.6; }
 .app-logo i:last-child { background: var(--line-strong); }
 .toolbar-route { display: flex; align-items: center; min-width: 0; gap: 8px; color: var(--muted); font-size: 13px; }
 .toolbar-route strong { color: var(--secondary); font-weight: 650; white-space: nowrap; }
-.toolbar-route code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); }
 .path-link { display: inline-flex; align-items: center; gap: 6px; min-width: 0; border: 0; padding: 0; background: transparent; color: var(--secondary); text-align: left; }
 .path-link:hover { color: var(--accent); }
-.path-link > span { min-width: 0; overflow-wrap: anywhere; }
 .title-actions { gap: 8px; }
 .state-pill { gap: 7px; padding: 5px 9px; color: var(--secondary); border: 1px solid var(--line); border-radius: 6px; font-size: 11px; font-weight: 650; white-space: nowrap; }
 .state-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
@@ -195,19 +193,37 @@ svg.lucide { flex-shrink: 0; stroke-width: 1.6; }
   .sunburst { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: center; }
 }
 .drive-list, .history { display: grid; gap: 4px; }
+.drive-card {
+  min-width: 0; overflow: clip; border: 1px solid var(--line); border-radius: var(--radius);
+}
+.drive-card:hover, .drive-card.active { background: var(--surface); border-color: var(--line-strong); }
 .drive {
   display: grid; gap: 8px; width: 100%; padding: 12px; text-align: left;
-  color: var(--secondary); background: transparent; border: 1px solid var(--line); border-radius: var(--radius);
+  color: var(--secondary); background: transparent; border: 0; border-radius: var(--radius);
 }
-.drive:hover, .drive.active { background: var(--surface); color: var(--text); border-color: var(--line-strong); }
+.drive-card.active { border-color: var(--accent); }
+.drive:hover, .drive-card.active .drive { color: var(--text); }
 .drive-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
 .drive-icon { display: grid; flex: 0 0 20px; place-items: center; color: var(--muted); }
-.drive.active .drive-icon { color: var(--accent); }
-.drive-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.drive-card.active .drive-icon { color: var(--accent); }
+.drive-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .usage-track { height: 4px; overflow: hidden; background: var(--line); border-radius: 2px; }
 .usage-track span { display: block; height: 100%; background: var(--muted); border-radius: 2px; }
-.drive.active .usage-track span { background: var(--accent); }
+.drive-card.active .usage-track span { background: var(--accent); }
 .drive-caption { font-size: 12px; color: var(--muted); }
+.drive-health {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 0 12px;
+  color: var(--secondary); background: transparent; border: 0; border-top: 1px solid var(--line); font-size: 12px;
+}
+.drive-health:hover { background: var(--raised); color: var(--text); }
+.drive-card :is(.drive, .drive-health):focus-visible { outline-offset: -3px; }
+.storage-start { padding: clamp(14px, 2.5vw, 24px); margin-bottom: 20px; }
+.storage-start .drive-heading { margin-bottom: 12px; }
+.storage-start h2 { font-size: 18px; font-weight: 750; }
+.storage-start .drive-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 8px; }
+.start-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; }
+.start-actions > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.start-target { overflow-wrap: anywhere; min-width: 0; font: 13px/1.5 var(--mono); color: var(--secondary); }
 .history-item {
   display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 8px;
   text-align: left; color: var(--secondary); background: transparent; border: 1px solid transparent; border-radius: var(--radius);
@@ -225,8 +241,6 @@ svg.lucide { flex-shrink: 0; stroke-width: 1.6; }
 .page-heading > div { min-width: 0; }
 h1 { font-size: clamp(28px, 3vw, 46px); font-weight: 680; line-height: 1.08; letter-spacing: -.037em; text-wrap: balance; }
 .page-heading p { gap: 8px; margin-top: 8px; color: var(--secondary); font-size: 13px; overflow-wrap: anywhere; }
-.page-heading .volume-path { margin-top: 8px; font-family: var(--mono); font-size: 12px; }
-.volume-path svg { color: var(--accent); }
 .scan-date { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .storage-overview {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .74fr); margin-bottom: 22px;
@@ -283,13 +297,29 @@ h1 { font-size: clamp(28px, 3vw, 46px); font-weight: 680; line-height: 1.08; let
 .panel-heading h2 { font-size: 15px; font-weight: 750; letter-spacing: -.018em; }
 .panel-heading > .quiet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-panel { margin-bottom: 20px; }
-.map-heading { min-height: 66px; padding: 10px 16px; }
-.map-heading-start { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.map-heading .quiet { margin-top: 2px; }
+.map-heading { min-height: 72px; padding: 10px 12px; }
+.map-heading-start { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.folder-context { min-width: 0; }
+.folder-context .breadcrumbs { flex-wrap: wrap; overflow: visible; white-space: normal; }
+.folder-context .breadcrumbs span { min-width: 0; max-width: 100%; }
+.folder-context .breadcrumbs button { text-align: left; overflow-wrap: anywhere; }
 .folder-arrows { display: flex; flex: none; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); }
-.folder-arrows .icon-button { width: 32px; height: 32px; }
-.map-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
-.map-location { min-width: 0; display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--secondary); font: 11px/1.3 var(--mono); overflow-wrap: anywhere; }
+.folder-arrows .icon-button { width: 36px; height: 36px; }
+.map-actions { display: flex; flex: none; align-items: center; }
+.breadcrumbs .map-location { display: inline-flex; align-items: center; gap: 4px; color: var(--text); font-weight: 650; }
+.map-location svg { flex: none; color: var(--accent); }
+.largest-folders { padding-bottom: 6px; }
+.largest-folders ul { margin: 0; padding: 0 6px; list-style: none; }
+.largest-folders button {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 14px; align-items: center; gap: 8px;
+  width: 100%; min-height: 40px; padding: 6px 8px; border: 0; border-radius: 6px; text-align: left;
+  color: var(--secondary); background: transparent; font-size: 13px;
+}
+.largest-folders li + li { border-top: 1px solid var(--line); }
+.largest-folders button:hover { color: var(--text); background: var(--raised); }
+.largest-folders button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.largest-folders button strong { color: var(--text); font: 12px/1.3 var(--mono); white-space: nowrap; }
+.storage-main > .largest-folders { margin-bottom: 12px; }
 .map-refresh { min-height: 34px; padding-inline: 8px; font-size: 12px; }
 .treemap { height: clamp(242px, 36.5dvh, 414px); position: relative; margin: 0 8px 8px; background: var(--sidebar); border-radius: 8px; overflow: hidden; }
 .map-tile {
@@ -373,7 +403,15 @@ tr.selected td:first-child { box-shadow: inset 2px 0 var(--accent); }
   display: grid; gap: 16px; align-content: start; align-self: start;
   min-width: 0; padding: var(--workspace-padding) var(--workspace-padding) var(--workspace-padding) 0;
 }
-.category-panel, .detail-panel, .apps-inspector .panel { padding-bottom: 12px; }
+.category-panel[open], .detail-panel, .apps-inspector .panel { padding-bottom: 12px; }
+.category-panel summary {
+  display: flex; align-items: center; justify-content: space-between; min-height: 46px; gap: 8px;
+  padding: 0 16px; border-radius: inherit; list-style: none; cursor: pointer; color: var(--secondary); font-weight: 650;
+}
+.category-panel summary::-webkit-details-marker { display: none; }
+.category-panel summary:hover { color: var(--text); background: var(--raised); }
+.category-panel[open] summary { margin-bottom: 6px; }
+.category-panel[open] summary svg { transform: rotate(180deg); }
 .detail-empty { padding: 0 16px 8px; color: var(--muted); font-size: 13px; }
 .object-drawer {
   inset: 0 0 0 auto; margin: 0; width: min(384px, 100vw); max-width: 100vw;
@@ -489,6 +527,58 @@ tr.selected .app-size-meter span { background: var(--accent); }
 .uninstall-dialog p { margin-top: 8px; color: var(--secondary); font-size: 13px; }
 .uninstall-dialog .dialog-app-meta, .cleanup-file-name span { color: var(--muted); }
 .dialog-actions { display: flex; justify-content: end; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.disk-health-dialog { width: min(660px, calc(100vw - 32px)); padding: clamp(16px, 3vw, 28px); }
+.disk-health-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 12px; }
+.disk-health-icon {
+  display: grid; width: 42px; height: 42px; place-items: center; border-radius: var(--radius);
+  background: var(--raised); color: var(--accent);
+}
+.disk-health-header p { margin-top: 4px; }
+.disk-health-dialog .health-message { padding: 12px; margin-top: 16px; border-radius: var(--radius); background: var(--raised); }
+.disk-health-dialog .health-error { color: var(--danger); }
+.disk-benchmark {
+  margin-top: 16px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sidebar);
+}
+.benchmark-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.benchmark-heading h3 { margin: 0; font-size: 15px; }
+.disk-benchmark .benchmark-heading p, .disk-benchmark .benchmark-status, .disk-benchmark .benchmark-result p {
+  margin-top: 4px; color: var(--muted); font-size: 12px;
+}
+.benchmark-folder, .benchmark-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; }
+.benchmark-folder span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 11px var(--mono); }
+.benchmark-progress { justify-content: space-between; color: var(--secondary); font-size: 12px; }
+.benchmark-progress progress { display: block; width: 100%; height: 6px; accent-color: var(--accent); }
+.disk-benchmark .benchmark-status { margin-top: 8px; }
+.disk-benchmark .health-error { color: var(--danger); }
+.benchmark-result dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0 0; }
+.benchmark-result dl div { min-width: 0; padding: 10px; background: var(--raised); border-radius: var(--radius); }
+.benchmark-result dt { display: flex; align-items: center; gap: 6px; color: var(--secondary); font-size: 12px; }
+.benchmark-result dt svg { color: var(--accent); }
+.benchmark-result dd { margin: 6px 0 0; font: 700 clamp(16px, 3vw, 23px)/1.2 var(--mono); overflow-wrap: anywhere; }
+.benchmark-result dd small { color: var(--muted); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.hardware-disks:not(:empty) { display: grid; gap: 10px; margin-top: 16px; }
+.hardware-disk { padding: 12px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--sidebar); }
+.hardware-disk.current { border-color: var(--accent); }
+.hardware-heading { display: flex; align-items: flex-start; gap: 8px; }
+.hardware-heading > svg { flex: none; color: var(--accent); }
+.hardware-heading > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.hardware-heading h3 { font-size: 15px; font-weight: 750; }
+.hardware-heading div span { color: var(--muted); font-size: 12px; }
+.health-status {
+  border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px;
+  color: var(--secondary); font-size: 11px; font-weight: 700;
+}
+.health-status.healthy { color: var(--decrease); }
+.health-status.warning { color: var(--accent); }
+.health-status.unhealthy { color: var(--danger); }
+.disk-health-dialog .hardware-access { color: var(--muted); font-size: 12px; }
+.hardware-readings {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+  gap: 10px 12px; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line);
+}
+.hardware-readings dt { color: var(--muted); font-size: 12px; }
+.hardware-readings dd { margin: 4px 0 0; font: 13px/1.4 var(--mono); }
+.hardware-readings dd.missing { font-family: inherit; font-size: 12px; color: var(--muted); }
 .file-cleanup-dialog { width: min(488px, calc(100vw - 32px)); }
 .cleanup-file-name { overflow-wrap: anywhere; font-weight: 500; }
 .cleanup-file-name span { font-weight: 400; }
@@ -570,7 +660,6 @@ tr.selected .app-size-meter span { background: var(--accent); }
 .tool-empty { padding: 16px; color: var(--secondary); }
 .tool-empty p + p { margin-top: 4px; color: var(--muted); font-size: 13px; }
 .tool-empty .button { margin-top: 16px; }
-.empty-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .report-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; padding: 12px; }
 .report-pair label { display: grid; min-width: 0; gap: 4px; color: var(--secondary); font-size: 12px; }
 .report-pair select { min-width: 0; min-height: 36px; width: 100%; padding: 0 8px; color: var(--text); background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); }
@@ -681,7 +770,7 @@ button.tool-row-object:hover { color: var(--accent); }
   .side-heading { padding: 0; }
   .scan-history { margin-top: 8px; }
   .drive-list, .history { display: flex; overflow: auto; }
-  .drive { min-width: 156px; }
+  .sidebar .drive-card { flex: 0 0 156px; }
   .history-item { min-width: 120px; }
   .privacy { display: none; }
   .main { padding: 16px 12px; }
@@ -693,7 +782,7 @@ button.tool-row-object:hover { color: var(--accent); }
   .storage-facts > div { padding: 8px 12px; }
   .storage-facts svg { display: none; }
   .map-heading { align-items: flex-start; flex-wrap: wrap; }
-  .map-actions { justify-content: flex-start; }
+  .map-actions { margin-left: auto; }
   .panel-heading { padding-inline: 12px; }
   th, td { padding-inline: 4px; }
   th:first-child, td:first-child { padding-left: 8px; }

@@ -315,7 +315,7 @@ pub fn folder_view(
     ))?;
     let count_sql = format!("SELECT count(*) FROM entries WHERE {clause}");
     let limit = limit.clamp(1, 600);
-    let (items, matching) = if global {
+    let (items, matching): (Vec<Entry>, usize) = if global {
         let rows = statement.query_map(params![scan_id, category, key, limit], entry)?;
         let count = connection.query_row(&count_sql, params![scan_id, category, key], |row| {
             row.get(0)
@@ -327,9 +327,22 @@ pub fn folder_view(
             connection.query_row(&count_sql, params![scan_id, folder_id], |row| row.get(0))?;
         (rows.collect::<rusqlite::Result<_>>()?, count)
     };
+    let mut largest_folders = Vec::new();
+    if !global {
+        largest_folders.extend(items.iter().filter(|item| item.directory && item.bytes > 0).take(3).cloned());
+        if largest_folders.len() < 3 && items.len() < matching {
+            let mut statement = connection.prepare(&format!(
+                "SELECT {ENTRY_COLUMNS} FROM entries WHERE scan_id = ?1 AND parent_id = ?2
+                AND directory = 1 AND bytes > 0 ORDER BY bytes DESC, id LIMIT 3"
+            ))?;
+            let folders = statement.query_map(params![scan_id, folder_id], entry)?;
+            largest_folders = folders.collect::<rusqlite::Result<_>>()?;
+        }
+    }
     Ok(FolderView {
         folder,
         breadcrumbs,
+        largest_folders,
         items,
         matching,
     })
@@ -426,6 +439,31 @@ pub fn cleanup_files(database: &Path, scan_id: i64, entry_id: i64) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_largest_folders_beyond_the_first_page_of_entries() {
+        let directory = std::env::temp_dir().join(format!("disk-inspector-largest-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let db = directory.join("index.sqlite3");
+        initialize(&db).unwrap();
+        let connection = connect(&db).unwrap();
+        connection.execute_batch(
+            "INSERT INTO scans (id, root_id, root, created_at) VALUES (1, 1, '/', 0);
+             INSERT INTO entries (id, scan_id, parent_id, name, name_key, path, directory, bytes, rule, category)
+             VALUES (1, 1, NULL, '/', '/', '/', 1, 25, 'other', 'other'),
+                    (2, 1, 1, 'large.bin', 'large.bin', '/large.bin', 0, 15, 'other', 'other'),
+                    (3, 1, 1, 'data', 'data', '/data', 1, 8, 'other', 'other'),
+                    (4, 1, 1, 'samples', 'samples', '/samples', 1, 2, 'other', 'other'),
+                    (5, 1, 1, 'empty', 'empty', '/empty', 1, 0, 'other', 'other');"
+        ).unwrap();
+        drop(connection);
+
+        let view = folder_view(&db, 1, 1, "", None, 1).unwrap();
+        assert_eq!(view.items[0].name, "large.bin");
+        let names: Vec<_> = view.largest_folders.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["data", "samples"]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn existing_history_survives_the_source_column_migration() {

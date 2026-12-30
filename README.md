@@ -5,8 +5,8 @@
 <p align="center">Визуальный анализатор дисков и приложений для Windows</p>
 
 <p align="center">
-  <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.2.2/Disk-Inspector-1.2.2-Windows-x64.exe"><strong>Скачать v1.2.2 для Windows x64</strong></a>
-  · <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.2.2/Disk-Inspector-1.2.2-Windows-x64.zip">ZIP-архив</a>
+  <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.2.3/Disk-Inspector-1.2.3-Windows-x64.exe"><strong>Скачать v1.2.3 для Windows x64</strong></a>
+  · <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.2.3/Disk-Inspector-1.2.3-Windows-x64.zip">ZIP-архив</a>
   · <a href="https://github.com/Sashok335/disk-inspector/releases">Все релизы</a>
   · <a href="docs/guide.md">Руководство</a>
 </p>
@@ -28,7 +28,9 @@ Disk Inspector показывает, куда уходит место на ди�
 | **Настройки** | Выбрать оформление и диаграмму, включить частичный перескан NTFS и настроить проверку обновлений. |
 
 <details>
-<summary>Светлая тема и игровые библиотеки</summary>
+<summary>Оформление и игровые библиотеки</summary>
+
+![Галерея оформления Disk Inspector с тремя неоновыми темами](docs/screenshots/themes-neon.png)
 
 ![Тот же экран хранилища в светлой теме «Бумага»](docs/screenshots/paper.png)
 
@@ -61,4 +63,4 @@ npm run tauri dev
 
 ## История
 
-Версии **v0.1.0–v1.2.2** доступны в [релизах](https://github.com/Sashok335/disk-inspector/releases). В [журнале изменений](CHANGELOG.md) описано содержание выпусков. Ранние коммиты восстановлены из сохранённых архивов исходников, по одному снимку на версию. Дата каждого восстановленного коммита соответствует времени своего архива.
+Версии **v0.1.0–v1.2.3** доступны в [релизах](https://github.com/Sashok335/disk-inspector/releases). В [журнале изменений](CHANGELOG.md) описано содержание выпусков. Ранние коммиты восстановлены из сохранённых архивов исходников, по одному снимку на версию. Дата каждого восстановленного коммита соответствует времени своего архива.

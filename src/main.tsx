@@ -213,8 +213,10 @@ function App() {
       const items = reports.status === "fulfilled" ? reports.value : [];
       const problems = [devices, reports].flatMap((result) => result.status === "rejected" ? [message(result.reason)] : []);
       setHistory(items);
-      const initial = items[0] ?? null;
-      showScan(initial, initial ? reportSource(initial) : volumes[0]?.path ?? "", true);
+      const drivePaths = new Map(volumes.map(({ path }) => [pathKey(path), path]));
+      const initial = items.find((report) => drivePaths.has(pathKey(reportSource(report)))) ?? null;
+      const initialPath = initial ? drivePaths.get(pathKey(reportSource(initial))) : volumes[0]?.path;
+      showScan(initial, initialPath ?? "", true);
       setLoadingStorage(false);
       if (problems.length) setNotice({ text: problems.join(" · "), error: true });
     });

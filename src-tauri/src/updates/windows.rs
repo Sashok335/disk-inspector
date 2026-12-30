@@ -124,6 +124,29 @@ impl Updater {
         let parent = target
             .parent()
             .ok_or("Не удалось определить папку приложения.")?;
+        let destination = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| asset.renamed_exe(name))
+            .map(|name| parent.join(name))
+            .unwrap_or_else(|| target.clone());
+        if destination != target {
+            match fs::symlink_metadata(&destination) {
+                Ok(_) => return Err(format!(
+                    "В папке уже есть {}. Перенеси этот файл или запусти скачанную версию вручную.",
+                    destination.display()
+                )
+                .into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(format!(
+                        "Не удалось проверить путь для обновления {}.",
+                        destination.display()
+                    )
+                    .into())
+                }
+            }
+        }
         // ReplaceFile requires the original, replacement and backup to reside on the same volume.
         let staging = staging_directory(parent).map_err(|error| {
             if error.kind() == std::io::ErrorKind::PermissionDenied {
@@ -149,6 +172,7 @@ impl Updater {
             crate::platform::powershell(include_str!("install.ps1"))
                 .env("DISK_INSPECTOR_UPDATE_PID", process::id().to_string())
                 .env("DISK_INSPECTOR_UPDATE_TARGET", target)
+                .env("DISK_INSPECTOR_UPDATE_DESTINATION", destination)
                 .env("DISK_INSPECTOR_UPDATE_STAGE", &staging)
                 .env("DISK_INSPECTOR_UPDATE_SHA256", &asset.sha256)
                 .env("DISK_INSPECTOR_UPDATE_ERROR", self.error_file())

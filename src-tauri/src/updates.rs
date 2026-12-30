@@ -66,9 +66,24 @@ mod release {
     }
 
     pub(super) struct Asset {
+        name: String,
         pub(super) url: String,
         pub(super) size: u64,
         pub(super) sha256: String,
+    }
+
+    impl Asset {
+        pub(super) fn renamed_exe(&self, current_name: &str) -> Option<&str> {
+            let current = current_name.to_ascii_lowercase();
+            let version = current
+                .strip_prefix("disk-inspector-")?
+                .strip_suffix("-windows-x64.exe")?;
+            if Version::parse(version).is_ok() && !self.name.eq_ignore_ascii_case(current_name) {
+                Some(&self.name)
+            } else {
+                None
+            }
+        }
     }
 
     pub(super) fn status(
@@ -100,6 +115,7 @@ mod release {
                     ),
                     size: item.size,
                     sha256: digest.to_ascii_lowercase(),
+                    name,
                 })
             })
             .flatten();
@@ -218,6 +234,19 @@ mod tests {
         let (info, asset) = status("1.2.0", offer).unwrap();
         assert!(info.download_available);
         let asset = asset.unwrap();
+        assert_eq!(
+            asset.renamed_exe("Disk-Inspector-1.1.0-Windows-x64.exe"),
+            Some("Disk-Inspector-1.3.0-Windows-x64.exe")
+        );
+        assert_eq!(asset.renamed_exe("Disk Inspector.exe"), None);
+        assert_eq!(
+            asset.renamed_exe("disk-inspector-1.3.0-windows-x64.EXE"),
+            None
+        );
+        assert_eq!(
+            asset.renamed_exe("Disk-Inspector-custom-Windows-x64.exe"),
+            None
+        );
         assert!(asset
             .url
             .ends_with("/v1.3.0/Disk-Inspector-1.3.0-Windows-x64.exe"));

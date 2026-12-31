@@ -29,8 +29,9 @@ export type Progress = {
   bytes: number;
   skipped: number;
   currentPath: string;
+  largest?: Entry[];
 };
-export type Scan = Omit<Progress, "currentPath"> & {
+export type Scan = Omit<Progress, "currentPath" | "largest"> & {
   id: number;
   rootId: number;
   root: string;
@@ -40,6 +41,7 @@ export type Scan = Omit<Progress, "currentPath"> & {
   estimatedFiles: number;
   durationMs: number;
   freeBytes?: number | null;
+  pinned?: boolean;
   reused?: boolean;
   timings?: { indexMs: number; commitMs: number; reusedFolders?: number; usnAvailable?: boolean };
 };
@@ -70,9 +72,11 @@ export type QueuedFile = { keeper?: string; token: string; scanId: number; entry
 export type Staged = { files: QueuedFile[]; alreadyQueued: number; skipped: number; firstError: string | null };
 export type BatchItem = { token: string; recycled: boolean; locked: boolean; error: string | null };
 export type SearchHit = { scanId: number; entry: Entry };
+export type Sample = { stamp: number; bytes: number; used: number | null };
+export type Project = { entry: Entry; kind: string };
 export type LibraryGame = {
   id: string; name: string; path: string;
-  launcher: "steam" | "epic" | "minecraft" | "hoyo" | "riot" | "battle-net";
+  launcher: "steam" | "epic" | "minecraft" | "hoyo" | "riot" | "battle-net" | "gog" | "ea" | "xbox" | "rockstar" | "ubisoft";
   reportedBytes: number | null;
   report: { scanId: number; folderId: number; bytes: number; estimated: boolean } | null;
 };
@@ -137,6 +141,12 @@ export const api = {
   protected: () => invoke<string[]>("protected_folders"),
   protect: (path: string, enabled: boolean) => invoke<string[]>("set_protected_folder", { path, enabled }),
   journal: (before: number | null) => invoke<JournalEntry[]>("cleanup_journal", { before }),
+  projects: (scanId: number) => invoke<Project[]>("developer_items", { scanId }),
+  samples: (scanId: number) => invoke<Sample[]>("usage_history", { scanId }),
+  pin: (scanId: number, pinned: boolean) => invoke<Scan[]>("pin_report", { scanId, pinned }),
+  text: (scanId: number, entryId: number) => invoke<{ text: string; truncated: boolean }>("preview_text", { scanId, entryId }),
+  parts: (id: string) => invoke<Project[]>("game_details", { id }),
+  storage: (id: string) => invoke<void>("game_storage", { id }),
   games: () => invoke<LibraryGame[]>("game_library"),
   openGame: (id: string, launcher: boolean) => invoke<void>("open_library_game", { id, launcher }),
   categories: (scanId: number) => invoke<CategoryTotal[]>("scan_categories", { scanId }),
@@ -252,8 +262,12 @@ const sampleEntries = [
   sample(50, programs, "Инструменты разработки", 24.1, "program-files"),
   sample(51, programs, "Прочие приложения", 18.5, "program-files"),
   sample(60, dev, "node_modules", 12.6, "dependencies"),
-  sample(61, dev, ".next", 5.2, "build"),
-  sample(62, dev, "Сборки", 3.5, "build"),
+  sample(61, dev, "target", 5.2, "build"),
+  sample(62, dev, "obj", 1.5, "build"),
+  sample(63, dev, "docker_data.vhdx", 2, "virtual-disk",false),
+  sample(64, exampleGame, "Mods", 4.1, "steam"),
+  sample(65, exampleGame, "Saves", 1.8, "steam"),
+  sample(66, exampleGame, "ShaderCache", .63, "cache"),
   sample(70, archive, "backup.7z", 10.1, "archive", false),
   sample(71, archive, "Windows.iso", 3.6, "archive", false),
   sample(80, cache, "Кэш браузеров", 6.1, "cache"),

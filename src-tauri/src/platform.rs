@@ -75,6 +75,13 @@ fn windows_space(path: &Path) -> Option<(u64, u64)> {
         .then_some((total, free))
 }
 
+pub fn capacity(path: &Path) -> Option<(u64,u64)> {
+    #[cfg(windows)]
+    return windows_space(path);
+    #[cfg(not(windows))]
+    Some((fs2::total_space(path).ok()?, fs2::available_space(path).ok()?))
+}
+
 pub fn free_space(path: &Path) -> Option<u64> {
     #[cfg(windows)]
     return windows_space(path).map(|(_, free)| free);

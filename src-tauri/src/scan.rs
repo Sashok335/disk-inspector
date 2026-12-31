@@ -1,6 +1,6 @@
 use crate::{
     classify::{classify, Rule, CLOUD, OTHER},
-    model::{Progress, Scan, ScanTimings},
+    model::{Entry, Progress, Scan, ScanTimings},
     platform::{self, display_path},
     store,
 };
@@ -211,6 +211,7 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
         ..Progress::default()
     };
     on_progress(progress.clone());
+    let mut live = LiveMap::default();
     let mut last_update = Instant::now();
     let mut category_totals = BTreeMap::<String, u64>::new();
     let mut seen_links = HashSet::new();
@@ -223,12 +224,14 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
         }
         if last_update.elapsed() >= Duration::from_millis(120) {
             progress.current_path = display_path(&folder.path);
+            live.update(&mut progress);
             on_progress(progress.clone());
             last_update = Instant::now();
         }
         let Some(next) = folder.children.next() else {
             let finished = roots.pop().expect("active folder exists");
             snapshot.close_folder(finished.id, finished.old_size, finished.size)?;
+            if roots.len() == 1 { live.finish(finished.size.bytes); }
             if let Some(parent) = roots.last_mut() {
                 parent.size.bytes += finished.size.bytes;
                 parent.size.logical += finished.size.logical;
@@ -292,6 +295,10 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
                     folder.size.logical += totals.logical;
                     progress.folders += totals.folders;
                     progress.files += totals.files;
+                    if parent_id == 0 {
+                        live.start(first, &name, &path, rule, true, progress.bytes);
+                        live.finish(totals.bytes);
+                    }
                     progress.bytes += totals.bytes;
                     logical_bytes += totals.logical;
                     for (category, bytes) in &totals.categories {
@@ -312,6 +319,7 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
                 parent: Some(parent_id), name: &name, key: &key, path: &display_path(&path), directory: true,
                 rule, size: Size::default(), shared: false, modified_ms: None,
             })?;
+            if parent_id == 0 { live.start(id, &name, &path, rule, true, progress.bytes); }
             roots.push(Folder {
                 id,
                 path,
@@ -339,10 +347,14 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
             .identity
             .is_some_and(|identity| !seen_links.insert(identity));
         let bytes = if shared { 0 } else { usage.bytes };
-        snapshot.entry(Record {
+        let (file_id, _) = snapshot.entry(Record {
             parent: Some(parent_id), name: &name, key: &key, path: &display_path(&path), directory: false,
             rule, size: Size { bytes, logical, estimated: usage.estimated }, shared, modified_ms,
         })?;
+        if parent_id == 0 && live.qualifies(bytes) {
+            live.start(file_id, &name, &path, rule, false, progress.bytes);
+            live.finish(bytes);
+        }
         folder.size.bytes += bytes;
         folder.size.logical += logical;
         folder.size.estimated |= usage.estimated;
@@ -363,6 +375,11 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
     if incremental.as_ref().is_some_and(|index| !index.still_valid(cancelled)) {
         return Ok(if cancelled.load(Ordering::Relaxed) { Walk::Finished(None) } else { Walk::RetryFull });
     }
+    live.update(&mut progress);
+    let capacity = platform::capacity(Path::new(&root_text));
+    let free_bytes = capacity.map(|(_,free)| free);
+    let used = Path::new(&root_text).parent().is_none().then(|| capacity.map(|(total,free)| total.saturating_sub(free))).flatten();
+    crate::insights::record(&transaction, &root_text, created_at, progress.bytes, used)?;
     let index_ms = indexing.elapsed().as_millis() as u64;
     let commit = Instant::now();
     #[cfg(windows)]
@@ -374,14 +391,12 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
     #[cfg(not(windows))]
     let usn_available = use_usn.then_some(false);
     if let Some(mut reused) = snapshot.reused(progress.skipped)? {
+        drop(snapshot);
+        drop(previous_entries);
         #[cfg(windows)]
-        if let Some(index) = incremental {
-            drop(snapshot);
-            drop(previous_entries);
-            index.save(&transaction, reused.id)?;
-            if cancelled.load(Ordering::Relaxed) { return Ok(Walk::Finished(None)); }
-            transaction.commit()?;
-        }
+        if let Some(index) = incremental { index.save(&transaction, reused.id)?; }
+        if cancelled.load(Ordering::Relaxed) { return Ok(Walk::Finished(None)); }
+        transaction.commit()?;
         reused.duration_ms = started.elapsed().as_millis() as u64;
         reused.timings = Some(ScanTimings { index_ms, commit_ms: commit.elapsed().as_millis() as u64, reused_folders, usn_available });
         on_progress(progress);
@@ -397,7 +412,6 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
         )?;
     }
     let duration_ms = started.elapsed().as_millis() as u64;
-    let free_bytes = platform::free_space(Path::new(&root_text));
     transaction.execute(
         "UPDATE scans SET root_id = ?1, files = ?2, folders = ?3, bytes = ?4, logical_bytes = ?5,
          skipped = ?6, estimated_files = ?7, duration_ms = ?8, free_bytes = ?9 WHERE id = ?10",
@@ -414,10 +428,7 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
             scan_id
         ],
     )?;
-    let pruned = transaction.execute(
-        "DELETE FROM scans WHERE id IN (SELECT id FROM scans ORDER BY id DESC LIMIT -1 OFFSET ?1)",
-        [store::HISTORY_LIMIT],
-    )?;
+    let pruned = crate::insights::prune(&transaction)?;
     #[cfg(windows)]
     if let Some(index) = incremental { index.save(&transaction, scan_id)?; }
     if cancelled.load(Ordering::Relaxed) { return Ok(Walk::Finished(None)); }
@@ -440,9 +451,54 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
         estimated_files,
         duration_ms: started.elapsed().as_millis() as u64,
         free_bytes,
+        pinned: false,
         reused: false,
         timings: Some(ScanTimings { index_ms, commit_ms: commit.elapsed().as_millis() as u64, reused_folders, usn_available }),
     })))
+}
+
+// Only retain the largest completed root children and the active branch.
+#[derive(Default)]
+struct LiveMap {
+    top: Vec<Entry>,
+    current: Option<(Entry, u64)>,
+}
+
+impl LiveMap {
+    fn qualifies(&self, bytes: u64) -> bool {
+        bytes > 0 && (self.top.len() < 14 || bytes > self.top[13].bytes)
+    }
+
+    fn start(&mut self, id:i64, name:&str, path:&Path, rule:Rule, directory:bool, baseline:u64) {
+        self.current = Some((Entry {
+            id, name:name.to_owned(), path:display_path(path), rule:rule.id.into(), directory,
+            parent_id:Some(0), bytes:0, logical_bytes:0, estimated:true, shared:false,
+        },baseline));
+    }
+
+    fn finish(&mut self, bytes:u64) {
+        if let Some((mut item,_)) = self.current.take() {
+            if self.qualifies(bytes) {
+                item.bytes = bytes;
+                self.top.push(item);
+                self.top.sort_by_key(|e| std::cmp::Reverse(e.bytes));
+                self.top.truncate(14);
+            }
+        }
+    }
+
+    fn update(&self, progress:&mut Progress) {
+        progress.largest.clone_from(&self.top);
+        if let Some((item,start)) = &self.current {
+            let bytes=progress.bytes.saturating_sub(*start);
+            if bytes > 0 {
+                let mut next = item.clone();
+                next.bytes = bytes;
+                progress.largest.push(next);
+                progress.largest.sort_by_key(|e| std::cmp::Reverse(e.bytes));
+            }
+        }
+    }
 }
 
 fn add_category(totals: &mut BTreeMap<String, u64>, category: &str, bytes: u64) {

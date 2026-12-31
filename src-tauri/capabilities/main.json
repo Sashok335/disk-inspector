@@ -3,5 +3,5 @@
   "identifier": "main",
   "description": "Folder picker and app version for Disk Inspector.",
   "windows": ["main"],
-  "permissions": ["dialog:allow-open", "core:app:allow-version"]
+  "permissions": ["dialog:allow-open", "core:app:allow-version", "core:event:allow-listen", "core:event:allow-unlisten"]
 }

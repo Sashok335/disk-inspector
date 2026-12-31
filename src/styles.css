@@ -981,7 +981,7 @@ button.tool-row-object:hover { color: var(--accent); }
 .review-group summary span { margin-right: auto; }
 .review-group summary strong, .review-file strong { font-weight: 620; }
 .review-group summary b, .review-profiles b { font: 13px var(--mono); white-space: nowrap; }
-.review-main small { display: block; color: var(--muted); font-size: 12px; }
+.review-main small, .dev-groups summary small { display: block; color: var(--muted); font-size: 12px; }
 .review-group summary small { margin-top: 3px; }
 .review-hint { padding: 12px 24px; }
 .review-foot { color: var(--muted); font-size: 12px; }
@@ -1002,4 +1002,90 @@ button.tool-row-object:hover { color: var(--accent); }
   .review-main .page-heading .review-select { max-width: 100%; }
   .review-summary p { max-width: none; }
   .review-file, .review-summary, .review-group summary, .review-foot { padding-inline: 16px; }
+}
+
+/* Storage trends and scan-time map */
+.history-pair { display: grid; grid-template-columns: minmax(0, 1fr) 30px; gap: 2px; min-width: 0; align-items: center; }
+.history-pair .icon-button { width: 30px; }
+.history-pair .icon-button[aria-pressed=true], .favorite[aria-pressed=true] { color: var(--accent); }
+.favorite[aria-pressed=true] svg { fill: currentColor; }
+.map-actions { gap: 5px; }
+.start-tip { color: var(--secondary); font-size: 13px; margin: 18px 0 0; }
+.live-map .treemap { height: clamp(185px, 30vh, 336px); }
+.live-map .map-tile { animation: none; }
+.live-map p { margin: 12px 16px; }
+.live-map .panel-heading { flex-wrap: wrap; }
+.growth { padding: 8px 14px; margin-bottom: 16px; }
+.growth > .review-bar { gap: 4px 12px; }
+.growth > .review-bar > span { flex: 1; }
+.growth > .review-bar > span strong { white-space: nowrap; color: var(--text); }
+.growth > .review-bar button:first-child { color: var(--text); font-weight: 650; }
+.growth > .review-bar button svg:first-child { color: var(--accent); }
+.growth [aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+.growth > p { padding: 10px 6px; }
+.growth-item { width: 100%; background: transparent; color: var(--text); display: grid; border: 0; align-items: center;
+  grid-template-columns: 16px minmax(0,1.3fr) minmax(40px,1fr) minmax(82px,auto); gap: 10px; padding: 11px 6px; text-align: left; }
+.growth-item:hover, .dev-item:hover { background: var(--raised); }
+.growth-item span, .growth-item small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.growth-item small { font-size: 12px; color: var(--muted); }
+.growth-item strong { color: var(--accent); text-align: right; font: 12px var(--mono); }
+.growth-item i { display: block; height: 5px; border-radius: 2px; background: var(--line); }
+.growth-item i i { background: var(--accent); }
+.usage-chart { padding: 18px 20px; margin-bottom: 16px; }
+.usage-chart h2, .move-game h2 { display: flex; align-items: center; gap: 8px; }
+.usage-chart h2 svg, .move-game h2 svg { color: var(--accent); }
+.usage-chart .review-select { max-width: min(100%, 300px); margin-right: auto; }
+.periods { display: flex; gap: 2px; background: var(--sidebar); padding: 3px; border-radius: var(--radius); }
+.periods button { border: 0; background: transparent; color: var(--secondary); border-radius: 6px; padding: 6px 12px; font-size: 12px; }
+.periods button[aria-pressed=true], .periods button:hover { color: var(--text); background: var(--raised); }
+.trend-caption { display: flex; justify-content: space-between; gap: 16px; margin: 22px 0 12px; flex-wrap: wrap; }
+.trend-caption > div:last-child:not(:only-child) { text-align: right; }
+.trend-caption small, .dev-overview small { color: var(--muted); font-size: 12px; }
+.trend-caption strong, .dev-overview strong { display: block; color: var(--text); font-size: 28px; letter-spacing: -.025em; font-weight: 650; font-variant-numeric: tabular-nums; }
+.trend-caption .increase { color: var(--accent); }
+.trend-caption .decrease { color: var(--decrease); }
+.trend-plot { position: relative; height: 156px; margin: 4px 0 8px; }
+.trend-plot svg, .trend-plot input { position: absolute; width: 100%; height: 100%; inset: 0; }
+.trend-plot input { opacity: 0; pointer-events: none; }
+.trend-plot:focus-within { outline: 2px solid var(--accent); border-radius: 4px; }
+.usage-chart > p { margin-top: 16px; }
+.usage-chart details { margin-top: 14px; font-size: 12px; }
+.usage-chart details summary { cursor: pointer; color: var(--secondary); }
+.usage-chart details .review-bar { margin-top: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+
+/* Developer report, game details, local previews */
+.developer { max-width: 1100px; }
+.developer .review-select { max-width: 44%; }
+.dev-overview { padding: 20px 24px; margin-bottom: 16px; }
+.dev-overview .search { width: min(100%,260px); }
+.dev-meter { display: flex; gap: 2px; overflow: hidden; height: 10px; border-radius: 3px; margin: 16px 0; }
+.dev-meter span { flex-shrink: 1; }
+.dev-groups { overflow: hidden; }
+.dev-groups > details:first-child > summary { border: 0; }
+button.dev-item { padding: 12px 24px; border-top: 1px solid var(--line); gap: 12px; }
+.dev-item > span { flex: 1; }
+.dev-item b { font: 12px var(--mono); white-space: nowrap; }
+.dev-groups details > .text-button { margin: 6px 16px; }
+.preview-heading { display: flex; align-items: start; gap: 16px; justify-content: space-between; margin-bottom: 12px; }
+.preview-heading > div { min-width: 0; overflow-wrap: anywhere; }
+.preview-heading > button { flex: none; }
+.preview-heading strong { font-size: 17px; }
+.copy-preview video { display: block; margin: auto; width: 100%; max-height: 60vh; background: var(--sidebar); border-radius: var(--radius); }
+.copy-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; padding: 16px; margin: 12px 0 0;
+  background: var(--sidebar); border-radius: var(--radius); font: 13px/1.65 var(--mono); max-height: 58vh; }
+.game-detail-link { align-self: flex-start; }
+.game-details[open] { width: min(580px, 92vw); max-height: 86dvh; }
+.game-details dl { margin: 14px 0; }
+.game-details dl > div { display: flex; justify-content: space-between; align-items: baseline; padding: 8px 0; }
+.game-details dd { font: 13px var(--mono); }
+.game-details button.dev-item { padding-inline: 5px; }
+.game-files { max-height: 30vh; overflow-y: auto; margin: 12px 0; }
+.move-game { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 16px; }
+.move-game label { display: grid; gap: 6px; font-size: 13px; color: var(--secondary); margin-top: 10px; }
+.move-game .button { margin-top: 16px; }
+@media (max-width: 960px) {
+  .developer .page-heading { flex-wrap: wrap; }
+  .developer .review-select { max-width: 100%; }
+  .usage-chart .review-select { max-width: 52%; }
+  .dev-overview, .usage-chart { padding: 16px; }
 }

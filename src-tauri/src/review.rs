@@ -155,7 +155,7 @@ pub fn recommendations(
 
 // Open only a regular local file matching the report. On Windows deny writes and
 // replacement while reading. Skip aliases so they cannot count as independent copies.
-fn open_local(entry: &Entry) -> Option<File> {
+pub(crate) fn open_local(entry: &Entry) -> Option<File> {
     let path = Path::new(&entry.path);
     if entry.directory || entry.shared || excluded(&entry.path) || !path.is_absolute() {
         return None;

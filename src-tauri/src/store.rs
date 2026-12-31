@@ -4,7 +4,7 @@ use std::{collections::HashSet, path::Path, sync::{atomic::{AtomicBool, Ordering
 
 pub const HISTORY_LIMIT: usize = 8;
 const SCAN_COLUMNS: &str = "id, root_id, root, created_at, files, folders, bytes,
-    logical_bytes, skipped, estimated_files, duration_ms, source, free_bytes";
+    logical_bytes, skipped, estimated_files, duration_ms, source, free_bytes, pinned";
 pub(crate) const ENTRY_COLUMNS: &str = "id, parent_id, name, path, directory, bytes,
     logical_bytes, rule, estimated, shared";
 pub const CLEANUP_LIMIT: usize = 1000;
@@ -90,6 +90,13 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
         [], |row| row.get::<_, bool>(0))? {
         schema.execute_batch("ALTER TABLE entries ADD COLUMN modified_ms INTEGER;")?;
     }
+    if !schema.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('scans') WHERE name = 'pinned')",
+        [], |row| row.get::<_, bool>(0))? {
+        schema.execute_batch("ALTER TABLE scans ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    schema.execute_batch("CREATE TABLE IF NOT EXISTS usage_samples (
+        root TEXT NOT NULL, stamp INTEGER NOT NULL, bytes INTEGER NOT NULL, used INTEGER,
+        PRIMARY KEY(root,stamp));")?;
     schema.commit()
 }
 
@@ -108,6 +115,7 @@ fn scan(row: &Row<'_>) -> rusqlite::Result<Scan> {
         estimated_files: row.get(9)?,
         duration_ms: row.get(10)?,
         free_bytes: row.get(12)?,
+        pinned: row.get(13)?,
         reused: false,
         timings: None,
     })
@@ -135,7 +143,7 @@ fn entry_at(row: &Row<'_>, offset: usize) -> rusqlite::Result<Entry> {
 pub fn history(path: &Path) -> rusqlite::Result<Vec<Scan>> {
     let connection = connect(path)?;
     let mut statement = connection.prepare(&format!(
-        "SELECT {SCAN_COLUMNS} FROM scans ORDER BY id DESC LIMIT {HISTORY_LIMIT}"
+        "SELECT {SCAN_COLUMNS} FROM scans ORDER BY id DESC"
     ))?;
     let rows = statement.query_map([], scan)?;
     rows.collect()
@@ -156,6 +164,7 @@ pub fn clear_history(path: &Path) -> rusqlite::Result<usize> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("UPDATE scan_sequence SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM scans))", [])?;
     let deleted = tx.execute("DELETE FROM scans", [])?;
+    tx.execute("DELETE FROM usage_samples", [])?;
     tx.commit()?;
     let _ = db.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(PASSIVE);");
     Ok(deleted)

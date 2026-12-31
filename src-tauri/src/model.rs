@@ -17,6 +17,7 @@ pub struct Progress {
     pub bytes: u64,
     pub skipped: u64,
     pub current_path: String,
+    pub largest: Vec<Entry>,
 }
 
 #[derive(Clone, Serialize)]
@@ -35,6 +36,7 @@ pub struct Scan {
     pub estimated_files: u64,
     pub duration_ms: u64,
     pub free_bytes: Option<u64>,
+    pub pinned: bool,
     pub reused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timings: Option<ScanTimings>,

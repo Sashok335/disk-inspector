@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import {
-  Brush, Copy, Clipboard, FileSearch, Activity, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
+  Code2, Eye, Pin, Star, Brush, Copy, Clipboard, FileSearch, Activity, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
   Folder, FolderOpen, Gamepad2, Gauge, GitCompareArrows, HardDrive, Info, ListPlus, RefreshCw, ScanLine, Search,
   Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
@@ -13,6 +13,10 @@ import {
   type JournalEntry, type LibraryGame,
   type Progress, type Scan,
 } from "./data";
+import { listen } from "@tauri-apps/api/event";
+import { LiveMap, Growth } from "./Insights";
+import { Developer } from "./Developer";
+import { Preview, previewType } from "./Preview";
 import { EntryMenu, type EntryMenuTarget } from "./EntryMenu";
 import { ReviewPage, type ReviewTarget } from "./Review";
 import { Treemap } from "./Treemap";
@@ -39,11 +43,17 @@ import "./styles.css";
 
 const initialLimit = 120;
 const pageLimit = 600;
-const historyLimit = 8;
+const favoritesKey = "disk-inspector.favorite-paths";
+function favoritesFromSettings(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(favoritesKey) || "[]");
+    return Array.isArray(saved) ? saved.filter((v): v is string => typeof v === "string" && !!v) : [];
+  } catch {return [];}
+}
 const quickCategories = ["cache", "installers", "archives"];
 const demoRoot = demoFolder(demoScan.rootId, "", null, initialLimit);
-type Tab = "review" | "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
-type ResultsTab = "review" | "search" | "comparison";
+type Tab = "dev" | "review" | "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
+type ResultsTab = "dev" | "review" | "search" | "comparison";
 type FolderStep = { scanId: number; folderId: number };
 type FolderTrail = { back: FolderStep[]; forward: FolderStep[] };
 const compactViewport = window.matchMedia("(max-width: 1040px)");
@@ -52,7 +62,7 @@ const subscribeToViewport = (notify: () => void) => {
   return () => compactViewport.removeEventListener("change", notify);
 };
 const tabLabels: Record<Tab, string> = {
-  review: "Рекомендации", disk: "Хранилище", apps: "Приложения", comparison: "Сравнение", cleanup: "Очистка",
+  dev: "Разработка", review: "Рекомендации", disk: "Хранилище", apps: "Приложения", comparison: "Сравнение", cleanup: "Очистка",
   journal: "Журнал очистки", settings: "Настройки", search: "Поиск по дискам", games: "Игры",
 };
 
@@ -88,6 +98,11 @@ function App() {
   const [refreshingDrives, setRefreshingDrives] = useState(false);
   const driveRequest = useRef<Promise<Drive[]> | null>(null);
   const [history, setHistory] = useState<Scan[]>([]);
+  const [pinning,setPinning]=useState(false);
+  const [favorites,setFavorites]=useState(favoritesFromSettings);
+  const [preview,setPreview]=useState<{ scanId:number; entry:Entry } | null>(null);
+  const [pairKey,setPairKey]=useState(0);
+  const [sampleRevision,setSampleRevision]=useState(0);
   const [lastRun, setLastRun] = useState<Scan | null>(null);
   const historyDialog = useRef<HTMLDialogElement>(null);
   const clearInFlight = useRef(false);
@@ -204,7 +219,7 @@ function App() {
   }
 
   useLayoutEffect(() => {
-    const position = tab === "review" || tab === "search" || tab === "comparison" ? resultsPosition.current[tab] : undefined;
+    const position = tab === "dev" || tab === "review" || tab === "search" || tab === "comparison" ? resultsPosition.current[tab] : undefined;
     window.scrollTo(0, position?.top ?? 0);
     if (position?.opener?.isConnected && position.opener.getClientRects().length) {
       position.opener.focus({ preventScroll: true });
@@ -424,7 +439,12 @@ function App() {
         setLastRun(result);
         const stillFollowing = (target.current === scanView
           || target.current.followLatest && pathKey(target.current.path) === pathKey(path)) && (!fromMap || folderVisit.current === visit);
-        setHistory((reports) => reports.some(({ id }) => id === result.id) ? reports : [result, ...reports].slice(0, historyLimit));
+        setSampleRevision(n=>n+1);
+        setHistory(reports => {
+          if (reports.some(r=>r.id===result.id)) return reports;
+          let regular=0;
+          return [result,...reports].filter(item=>item.pinned || ++regular<=8);
+        });
         if (result.reused) {
           setRecycled((items) => new Set([...items].filter((key) => !key.startsWith(`${result.id}:`))));
           setNotice({ text: `Отчёт совпал с предыдущим · ${path}` });
@@ -446,6 +466,40 @@ function App() {
       setCancelling(false);
     }
   }
+
+  async function togglePin(report: Scan) {
+    if (pinning || busy || finding || clearingHistory) return;
+    setPinning(true);
+    try {
+      const remaining=await api.pin(report.id,!report.pinned);
+      setHistory(remaining);
+      setNotice({ text: report.pinned ? "Отчёт откреплён. При следующем изменении останутся восемь последних обычных отчётов." : "Отчёт закреплён и сохранится при следующих сканированиях." });
+    } catch (error) {setNotice({error:true,text:message(error)});}
+    finally {setPinning(false);}
+  }
+
+  function favorite(path:string) {
+    return favorites.some(f=>pathKey(f)===pathKey(path));
+  }
+  function toggleFavorite(path:string) {
+    const paths=favorite(path) ? favorites.filter(f=>pathKey(f)!==pathKey(path)) : [...favorites,path];
+    try { localStorage.setItem(favoritesKey,JSON.stringify(paths)); setFavorites(paths); }
+    catch {setNotice({text:"Не удалось сохранить избранное.",error:true});}
+  }
+
+  const dropped = useEffectEvent((paths:string[])=>{
+    if (document.querySelector("dialog[open]")) return;
+    navigate("disk");
+    if (paths.length!==1 || busy || finding || loadingStorage || clearingHistory || queue.busy || picking) {
+      setNotice({text:paths.length!==1?"Перетащи одну папку.":"Дождись завершения текущей операции."});return;
+    }
+    void startScan(paths[0]);
+  });
+  useEffect(()=>{
+    if (!desktop) return;
+    const off=listen<{paths:string[]}>("tauri://drag-drop",e=>dropped(e.payload.paths));
+    return ()=>{void off.then(dispose=>dispose());};
+  },[]);
 
   async function clearHistory() {
     if (!desktop || !history.length || scanInFlight.current || clearInFlight.current || queue.busy) return;
@@ -534,10 +588,10 @@ function App() {
     const previous = currentTab.current;
     if (next === previous) return;
     setMenu(null);
-    if (previous === "review" || previous === "search" || previous === "comparison") {
+    if (previous === "dev" || previous === "review" || previous === "search" || previous === "comparison") {
       resultsPosition.current[previous] = { top: window.scrollY, opener };
     }
-    if (next === "review" || next === "search" || next === "comparison") {
+    if (next === "dev" || next === "review" || next === "search" || next === "comparison") {
       setOpenedResults((opened) => opened[next] ? opened : { ...opened, [next]: true });
     }
     if (previous === "disk") {
@@ -551,7 +605,7 @@ function App() {
 
   function openResult(report: Scan, entry: Entry, opener: HTMLElement) {
     const source = currentTab.current;
-    if (source !== "review" && source !== "search" && source !== "comparison") return;
+    if (source !== "dev" && source !== "review" && source !== "search" && source !== "comparison") return;
     showScan(report, undefined, false, { id: entry.directory ? entry.id : entry.parentId ?? report.rootId });
     selectEntry(entry);
     setReportBack(source);
@@ -623,6 +677,8 @@ function App() {
   }).sort((a, b) => b.path.length - a.path.length)[0];
   const isWindows = navigator.userAgent.includes("Windows") || !desktop;
   const scanningSelected = scanningPath !== null && pathKey(scanningPath) === pathKey(targetPath);
+  const live = !!(scanningPath && progress?.largest?.length && (scanningSelected || pathKey(scanningPath)===pathKey(mapFolderPath ?? "")));
+  const prior = knownReports.find(r=>r.root===scan.root && r.id<scan.id);
   const summaryReport = activeReport && (lastRun?.id === activeReport.id ? lastRun : activeReport);
   const duration = summaryReport?.durationMs ?? 0;
   const elapsed = duration < 1000
@@ -716,6 +772,8 @@ function App() {
           <div><dt>На диске</dt><dd>{size(selected.bytes)}</dd></div>
           <div><dt>Логический размер</dt><dd>{size(selected.logicalBytes)}</dd></div>
         </dl>
+        {previewType(selected) && <button type="button" className="button secondary reveal" disabled={selectedRecycled}
+          onClick={()=>setPreview({scanId:scan.id,entry:selected})}><Eye size={16}/>Предпросмотр</button>}
         <div className="explanation"><Info size={16} /><p>{selectedRule.detail}
           {selected.estimated && <span>Часть объёма оценена по доступным метаданным.</span>}
           {selected.shared && <span>Эти данные уже учтены по другой жёсткой ссылке.</span>}</p></div>
@@ -791,6 +849,8 @@ function App() {
     }).catch(error => setNotice({ error: true, text: message(error) }));
     const windows = (task: () => Promise<unknown>) => desktop ? handle(task()) : setNotice({ text: "Действие доступно в приложении Windows." });
     return [
+      ...(previewType(entry) ? [{name:"Предпросмотр",icon:<Eye size={16}/>,run:()=>setPreview({scanId:report.id,entry})}] : []),
+      ...(entry.directory ? [{name:favorite(entry.path)?"Убрать из избранного":"В избранное",icon:<Star size={16}/>,run:()=>toggleFavorite(entry.path)}] : []),
       { name: "Показать в Проводнике", icon: <FolderOpen size={16}/>, run: () => windows(() => api.reveal(report.id, entry.id)) },
       { name: "Скопировать путь", icon: <Clipboard size={16}/>, run: () => handle(navigator.clipboard.writeText(entry.path), "Путь скопирован") },
       ...(entry.directory ? [{ name: "Сканировать папку", icon: <ScanLine size={16}/>, disabled: busy || finding || picking,
@@ -812,7 +872,7 @@ function App() {
     ];
   }
   const updateReady = updates.release?.available && updates.release.ready;
-  const updateBlocked = finding || busy || application.measuring || application.uninstalling !== null || updates.action === "rename"
+  const updateBlocked = !!preview || pinning || finding || busy || application.measuring || application.uninstalling !== null || updates.action === "rename"
     || queue.busy || picking || clearingHistory || showingDrawer || healthVolume !== null || cleanupTarget !== null;
 
   return (
@@ -872,21 +932,40 @@ function App() {
               <button type="button" aria-current={tab === "games" ? "page" : undefined} onClick={() => navigate("games")}>
                 <Gamepad2 size={17} /> Игры
               </button>
+              <button type="button" aria-current={tab === "dev" ? "page" : undefined} onClick={() => navigate("dev")}>
+                <Code2 size={17} /> Разработка
+              </button>
               <button type="button" aria-current={tab === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>
                 <Settings size={17} /> Настройки
               </button>
             </nav>
             {tab === "disk" && <>
             {activeReport && driveList}
+            {favorites.length>0 && <details className="scan-history" open>
+              <summary><Star size={15}/> Избранное <ChevronDown size={14}/></summary>
+              {favorites.map(path=><div key={path} className="history-pair">
+                <button className="history-item" disabled={busy || finding || loadingStorage} title={path} onClick={()=>{
+                  const prior=recentReport(knownReports,path);
+                  if (prior) showScan(prior); else if(!desktop) {const folder=demoFolderAt(path);if(folder) enter(folder);}
+                  else void startScan(path);
+                }}><Folder size={14}/><span><strong>{path.split(/[\\/]/).filter(Boolean).at(-1)}</strong><small>{path}</small></span></button>
+                <IconButton label={"Убрать из избранного "+path} onClick={()=>toggleFavorite(path)}><X size={14}/></IconButton>
+              </div>)}
+            </details>}
             {history.length > 0 && <details className="scan-history">
               <summary><Clock3 size={15} aria-hidden="true" /> История сканов <ChevronDown size={14} aria-hidden="true" /></summary>
               <div className="history">
                 {history.map((item) => (
-                  <button type="button" key={item.id} className={item.id === scan.id ? "history-item active" : "history-item"}
+                  <div key={item.id} className="history-pair">
+                  <button type="button" className={item.id === scan.id ? "history-item active" : "history-item"}
                     onClick={() => { setNotice(null); showScan(item); }} aria-pressed={item.id === activeReport?.id}>
                     <Clock3 size={15} aria-hidden="true" />
                     <span><strong title={reportSource(item)}>{reportSource(item)}</strong><small>{scanDate(item.createdAt)}</small></span>
                   </button>
+                  <button className="icon-button" disabled={pinning || busy || finding || clearingHistory}
+                    aria-pressed={!!item.pinned} aria-label={(item.pinned?"Открепить отчёт ":"Закрепить отчёт ")+reportSource(item)}
+                    title={item.pinned?"Открепить отчёт":"Закрепить отчёт"} onClick={()=>void togglePin(item)}><Pin size={14}/></button>
+                  </div>
                 ))}
               </div>
               <button type="button" className="text-button history-clear" disabled={finding || busy || picking || queue.busy || clearingHistory}
@@ -897,6 +976,9 @@ function App() {
           <div className="privacy"><ShieldCheck size={17} /><span>Файлы остаются на устройстве</span></div>
         </aside>
 
+        {openedResults.dev && <div className="results-view" hidden={tab!=="dev"}>
+          <Developer visible={tab==="dev"} reports={knownReports} active={scan} browse={()=>navigate("disk")} open={openResult} protectedBy={protection.matches}/>
+        </div>}
         {openedResults.review && <div className="results-view" hidden={tab !== "review"}>
           <ReviewPage target={reviewTarget} change={next => { setNotice(null); setReviewTarget(next); }} reports={knownReports} queue={queue}
             blocked={busy || application.measuring || clearingHistory} running={finding} setRunning={setFinding}
@@ -908,7 +990,7 @@ function App() {
             onOpen={openResult} onBrowse={() => navigate("disk")} />
         </div>}
         {openedResults.comparison && <div className="results-view" hidden={tab !== "comparison"}>
-          <ScanComparison activeScan={scan} history={desktop ? history : demoHistory}
+          <ScanComparison key={pairKey} refresh={sampleRevision} activeScan={scan} history={desktop ? history : demoHistory}
             onOpen={openResult} identify={(path) => findOwner(ownership, path)?.app.name} />
         </div>}
         {tab === "settings" ? (
@@ -925,7 +1007,11 @@ function App() {
             <ProtectionSettings protection={protection} disabled={queue.busy} />
           </Appearance>
         ) : tab === "games" ? (
-          <GameLibrary onInspect={inspectGame} scanBusy={finding || busy || loadingStorage} revision={history[0]?.id} />
+          <GameLibrary drives={drives} onPart={(game,entry)=>{
+            const report=knownReports.find(r=>r.id===game.report?.scanId);
+            if (report) {showScan(report,undefined,false,{id:entry.id}); navigate("disk");}
+            else {navigate("disk");setNotice({text:"Обнови отчёт по игре."});}
+          }} onInspect={inspectGame} scanBusy={finding || busy || loadingStorage} revision={history[0]?.id} />
         ) : tab === "cleanup" ? (
           <CleanupQueue queue={queue} notice={noticePanel} identify={(path) => findOwner(ownership, path)?.app.name} protectedBy={protection.matches}
             onBrowse={() => navigate("disk")} onJournal={() => navigate("journal")}
@@ -965,9 +1051,11 @@ function App() {
             </div>
           )}
 
+          {live && progress && <LiveMap progress={progress} radial={appearance.chart==="sunburst"} path={scanningPath!}/>}
           {!activeReport ? <>
             <section className="panel storage-start">
               {driveList}
+              {desktop && !loadingStorage && <p className="start-tip">Выбери диск или перетащи сюда папку. После скана открой крупный блок на карте или перейди в «Рекомендации».</p>}
               <div className="start-actions">
                 {!loadingStorage && targetPath && !capacity && <span className="start-target" title={targetPath}>{targetPath}</span>}
                 <div>{scanActions}</div>
@@ -976,9 +1064,12 @@ function App() {
             <StorageOverview scan={null} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
           </> : <>
           <StorageOverview scan={summaryReport} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
+          {!live && prior && <Growth key={scan.id+":"+prior.id} scan={scan} before={prior}
+            identify={path=>findOwner(ownership,path)?.app.name} open={openRingEntry}
+            compare={()=>{setPairKey(n=>n+1); navigate("comparison");}}/>}
           {compact && largestFolders}
 
-          <section className="panel map-panel">
+          <section className="panel map-panel" hidden={live}>
             <div className="panel-heading map-heading">
               <div className="map-heading-start">
                 <div className="folder-arrows" role="group" aria-label="Навигация по папкам">
@@ -1006,6 +1097,9 @@ function App() {
                 </div>
               </div>
               {mapFolderPath && <div className="map-actions">
+                <button className="icon-button favorite" type="button" aria-pressed={favorite(mapFolderPath)}
+                  title={favorite(mapFolderPath)?"Убрать из избранного":"В избранное"} aria-label={favorite(mapFolderPath)?"Убрать из избранного":"В избранное"}
+                  onClick={()=>toggleFavorite(mapFolderPath)}><Star size={16}/></button>
                 <button className="button secondary map-refresh" type="button" disabled={finding || busy || picking || loadingStorage}
                   title={`Пересканировать ${mapFolderPath}`} onClick={() => void startScan(mapFolderPath, true)}>
                   <RefreshCw size={15} aria-hidden="true" /> Обновить папку
@@ -1155,6 +1249,7 @@ function App() {
         {compact && <ObjectDrawer open={showingDrawer} onClose={() => setDrawerOpen(false)}>{detailsPanel}</ObjectDrawer>}
         </>}
       </div>
+      {preview && <Preview {...preview} close={()=>setPreview(null)}/>}
       {menu && <EntryMenu target={menu} close={() => setMenu(null)} commands={menuCommands(menu)} />}
       {isWindows && healthVolume && <DiskHealthDialog volume={healthVolume} drives={drives}
         benchmarkBlocked={finding || busy || application.measuring} onRefreshDrives={loadDrives}
@@ -1162,7 +1257,7 @@ function App() {
       {desktop && <dialog ref={historyDialog} className="uninstall-dialog" aria-labelledby="history-confirm-heading">
         <div className="dialog-header"><div className="dialog-icon"><Clock3 size={20} aria-hidden="true" /></div></div>
         <h2 id="history-confirm-heading">Очистить историю сканов?</h2>
-        <p>Будут удалены сохранённые отчёты, результаты поиска по ним и данные для сравнения. Файлы на дисках, защищённые папки и журнал очистки сохранятся.</p>
+        <p>Будут удалены все отчёты, включая закреплённые, замеры заполнения и данные для сравнения. Файлы на дисках, защищённые папки и журнал очистки сохранятся.</p>
         <div className="dialog-actions">
           <button type="button" className="button secondary" autoFocus onClick={() => historyDialog.current?.close()}>Отмена</button>
           <button type="button" className="button danger" disabled={!history.length || busy || queue.busy || clearingHistory}

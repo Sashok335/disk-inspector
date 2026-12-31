@@ -1,3 +1,4 @@
+import { UsageChart } from "./Insights";
 import { ArrowUpRight, ChevronRight, File, Folder, Info } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, demoCompare, desktop, reportSource, size, type Comparison, type Entry, type Scan } from "./data";
@@ -15,7 +16,8 @@ function deltaColor(bytes: number) {
   return bytes > 0 ? "delta increase" : bytes < 0 ? "delta decrease" : "delta";
 }
 
-export function ScanComparison({ history, activeScan, onOpen, identify }: {
+export function ScanComparison({ history, activeScan, onOpen, identify, refresh }: {
+  refresh: number;
   history: Scan[];
   activeScan: Scan;
   onOpen: (report: Scan, entry: Entry, opener: HTMLElement) => void;
@@ -62,6 +64,7 @@ export function ScanComparison({ history, activeScan, onOpen, identify }: {
   return (
     <main className="main tools-main">
       <div className="page-heading"><div><h1 tabIndex={-1}>Сравнение сканов</h1><p>Что изменилось на диске между двумя отчётами</p></div></div>
+      <UsageChart key={activeScan.root} active={activeScan} reports={history} refresh={refresh}/>
       {!newer || !older ? (
         <div className="panel tool-empty"><p>Нужны два сканирования одного диска или папки.</p>
           <p>Оба отчёта должны быть доступны в истории.</p></div>

@@ -2,6 +2,7 @@ use crate::{model::IndexedFolder, platform};
 use serde::Serialize;
 use std::path::Path;
 
+pub mod index;
 #[cfg(windows)]
 mod local;
 
@@ -32,6 +33,7 @@ pub fn discover(database: &Path) -> Result<Vec<Game>, String> {
                 if game.report.is_some() { break; }
             }
         }
+        index::extend(&db,&mut games).map_err(|e|e.to_string())?;
         games.sort_by_cached_key(|game| (game.name.to_lowercase(), game.id.clone()));
         Ok(games)
     }
@@ -40,6 +42,18 @@ pub fn discover(database: &Path) -> Result<Vec<Game>, String> {
         let _ = database;
         Ok(Vec::new())
     }
+}
+
+pub fn storage(game:&Game)->Result<(),String>{
+    #[cfg(windows)]
+    if game.launcher=="steam" {
+        if let Some(app)=game.id.strip_prefix("steam:").and_then(|s|s.split(':').next()).and_then(|s|s.parse::<u32>().ok()) {
+            if platform::shell_open(&format!("steam://gameproperties/{app}")) {return Ok(());}
+            return windows::open_launcher("steam");
+        }
+    }
+    let _=game;
+    Err("Для этой игры управление через Steam недоступно.".into())
 }
 
 pub fn open(game: &Game, launcher: bool) -> Result<(), String> {

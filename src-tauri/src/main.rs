@@ -7,7 +7,9 @@ mod cleanup_state;
 mod disk_benchmark;
 mod disk_health;
 mod games;
+mod insights;
 mod model;
+mod preview;
 #[cfg(windows)]
 mod notifications;
 mod platform;
@@ -289,6 +291,19 @@ async fn open_library_game(engine: State<'_, Engine>, id: String, launcher: bool
     let game = engine.games.lock().map_err(|error| error.to_string())?.iter()
         .find(|game| game.id == id).cloned().ok_or("Обнови список игр и выбери игру снова.")?;
     background(move || games::open(&game, launcher)).await
+}
+
+#[tauri::command]
+async fn game_details(engine:State<'_,Engine>,id:String)->Result<Vec<games::index::Part>,String>{
+    let game=engine.games.lock().map_err(|e|e.to_string())?.iter().find(|g|g.id==id).cloned().ok_or("Обнови список игр.")?;
+    let db=engine.database.clone();
+    background(move ||games::index::parts(&db,&game.report.ok_or("Просканируй папку игры.")?).map_err(|e|e.to_string())).await
+}
+
+#[tauri::command]
+async fn game_storage(engine:State<'_,Engine>,id:String)->Result<(),String>{
+    let game=engine.games.lock().map_err(|e|e.to_string())?.iter().find(|g|g.id==id).cloned().ok_or("Обнови список игр.")?;
+    background(move ||games::storage(&game)).await
 }
 
 #[tauri::command]
@@ -743,9 +758,49 @@ async fn entry_properties(engine: State<'_, Engine>, scan_id: i64, entry_id: i64
     .await
 }
 
+#[tauri::command]
+async fn pin_report(engine: State<'_, Engine>, scan_id: i64, pinned: bool) -> Result<Vec<Scan>,String> {
+    {
+        let mut current = engine.current.lock().map_err(|e|e.to_string())?;
+        if current.is_some() {return Err("Дождись завершения текущей операции.".into());}
+        *current = Some(DiskOperation::ClearHistory);
+    }
+    let db=engine.database.clone();
+    let result=background(move || insights::pin(&db,scan_id,pinned)).await;
+    *engine.current.lock().map_err(|e|e.to_string())?=None;
+    result
+}
+
+#[tauri::command]
+async fn usage_history(engine: State<'_, Engine>, scan_id:i64) -> Result<Vec<insights::Sample>,String> {
+    let db=engine.database.clone();
+    background(move || insights::samples(&db,scan_id)).await
+}
+
+#[tauri::command]
+async fn developer_items(engine: State<'_, Engine>, scan_id:i64) -> Result<Vec<insights::Project>,String> {
+    let db=engine.database.clone();
+    background(move || insights::projects(&db,scan_id)).await
+}
+
+#[tauri::command]
+async fn preview_text(engine: State<'_, Engine>, scan_id:i64, entry_id:i64) -> Result<preview::Snippet,String> {
+    let db=engine.database.clone();
+    background(move || preview::text(&db,scan_id,entry_id)).await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("inspector-video", |ctx,request,responder| {
+            let engine=ctx.app_handle().try_state::<Engine>();
+            let db=engine.filter(|_|ctx.webview_label()=="main").map(|state|state.database.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                let response=db.and_then(|path|preview::video(&path,&request)).unwrap_or_else(||
+                    tauri::http::Response::builder().status(404).body(Vec::<u8>::new()).unwrap());
+                responder.respond(response);
+            });
+        })
         .setup(|app| {
             let directory = if let Some(path) = std::env::var_os("DISK_INSPECTOR_PROFILE_DIR") {
                 let path = PathBuf::from(path);
@@ -775,6 +830,10 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            pin_report,
+            usage_history,
+            developer_items,
+            preview_text,
             review_scan,
             find_duplicates,
             cancel_duplicates,
@@ -803,6 +862,8 @@ fn main() {
             set_protected_folder,
             cleanup_journal,
             game_library,
+            game_details,
+            game_storage,
             open_library_game,
             scan_folder,
             cancel_scan,

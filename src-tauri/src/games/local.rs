@@ -169,9 +169,70 @@ fn minecraft() -> Vec<Game> {
     games
 }
 
+fn extra_installations() -> Vec<Game> {
+    let mut result = Vec::new();
+    let mut known = HashSet::new();
+    let mut add = |source:&'static str, path:PathBuf, title:String| {
+        if !local_path(&path) || path.parent().is_none() || !path.is_dir() {return;}
+        let key = path.to_string_lossy().to_lowercase();
+        if !known.insert(key) {return;}
+        let valid = match source {
+            "ea" => path.join("__Installer").is_dir() || path.join("Game").is_dir(),
+            "xbox" => path.join("Content").is_dir(),
+            "minecraft" => path.join("mods").is_dir() || path.join("saves").is_dir() || path.join("minecraftinstance.json").is_file(),
+            _ => fs::read_dir(&path).into_iter().flatten().filter_map(Result::ok).take(1024).any(|e|{
+                let name=e.file_name().to_string_lossy().to_lowercase();
+                (name.starts_with("goggame-") && name.ends_with(".info")) ||
+                (name.ends_with(".exe") && !name.starts_with("unins") && !name.contains("setup")) || name=="bin"
+            }),
+        };
+        if !valid || matches!(title.to_lowercase().as_str(),"launcher"|"social club"|"redistributables"){return;}
+        result.extend(candidate(format!("{}:local",source),&title,source,&path,None));
+    };
+    for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
+        for (root,source,field) in [(r"Software\GOG.com\Games","gog","path"),
+            (r"Software\Ubisoft\Launcher\Installs","ubisoft","InstallDir"),
+            (r"Software\Rockstar Games","rockstar","InstallFolder"),
+            (r"Software\EA Games","ea","Install Dir")] {
+            let Ok(keys)=RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(root, KEY_READ|view) else {continue;};
+            for sub in keys.enum_keys().filter_map(Result::ok) {
+                let Ok(key)=keys.open_subkey_with_flags(sub,KEY_READ|view) else {continue;};
+                if let Ok(location)=key.get_value::<String,_>(field) {
+                    let path=PathBuf::from(location.trim().trim_matches('"'));
+                    let title=key.get_value::<String,_>("gameName").unwrap_or_else(|_| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+                    add(source,path,title);
+                }
+            }
+        }
+    }
+    let mut libraries=Vec::new();
+    for root in crate::platform::drives().into_iter().map(|d|PathBuf::from(d.path))
+        .chain(["ProgramFiles","ProgramFiles(x86)"].into_iter().filter_map(environment)){
+        for (name,source) in [("GOG Games","gog"),(r"GOG Galaxy\Games","gog"),("XboxGames","xbox"),
+            ("Rockstar Games","rockstar"),("EA Games","ea"),("Origin Games","ea"),(r"Ubisoft\Ubisoft Game Launcher\games","ubisoft")]{
+            libraries.push((root.join(name),source));
+        }
+    }
+    for (var,suffix) in [("USERPROFILE",r"curseforge\minecraft\Instances"),("APPDATA",r"ModrinthApp\profiles")] {
+        if let Some(base)=environment(var) {libraries.push((base.join(suffix),"minecraft"));}
+    }
+    for (root,source) in libraries {
+        for child in fs::read_dir(root).into_iter().flatten().filter_map(Result::ok).take(2048) {
+            if !child.file_type().is_ok_and(|t|t.is_dir()){continue;}
+            let name=child.file_name().to_string_lossy().into_owned();
+            let title=if source=="minecraft" {format!("Minecraft · {name}")}else{name};
+            add(source,child.path(),title);
+        }
+    }
+    result
+}
+
 pub(super) fn discover() -> Vec<Game> {
     let mut games = minecraft();
     games.extend(known_installations());
+    games.extend(extra_installations());
+    let mut unique=HashSet::new();
+    games.retain(|game|unique.insert(game.path.to_lowercase()));
     games
 }
 

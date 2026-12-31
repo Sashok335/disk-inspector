@@ -1,5 +1,6 @@
+import { Preview } from "./Preview";
 import { ArrowUpRight, Brush, Check, ChevronDown, Copy, Download, File, Folder, Image, ListPlus, ScanLine, ShieldCheck, Timer, X } from "lucide-react";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, type ReactNode } from "react";
 import { api, count, demoSearch, desktop, pathKey, reportSource, scanDate, size, type Duplicates, type Entry, type Review, type Scan, type Selection } from "./data";
 import type { useCleanupQueue } from "./CleanupQueue";
 
@@ -16,29 +17,6 @@ function demoReview(): Review {
   const group = (id: number) => ({ count: 1, bytes: demo(id).bytes, files: [demo(id)] });
   return { cache: group(81), temporary: group(82), installers: group(83), leftovers: [],
     catalogIncomplete: false, datesMissing: false, system: demo(4).bytes };
-}
-
-function Preview({ scanId, entry, close }: { scanId: number; entry: Entry; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [src, setSrc] = useState("");
-  const [error, setError] = useState("");
-  useEffect(() => {
-    dialog.current?.showModal();
-    let active = true;
-    void api.preview(scanId, entry.id).then(buffer => {
-      if (!active) return;
-      const bytes = new Uint8Array(buffer);
-      let encoded = "";
-      for (let i = 0; i < bytes.length; i += 8192) encoded += String.fromCharCode(...bytes.subarray(i, i + 8192));
-      const format = bytes[0] === 255 ? "jpeg" : bytes[0] === 137 ? "png" : bytes[0] === 71 ? "gif" : "webp";
-      setSrc("data:image/" + format + ";base64," + btoa(encoded));
-    }).catch(e => { if (active) setError(String(e)); });
-    return () => { active = false; };
-  }, [entry.id, scanId]);
-  return <dialog ref={dialog} onClose={close} className="uninstall-dialog copy-preview" aria-label="Предпросмотр изображения">
-    <div className="review-bar"><strong>{entry.name}</strong><button className="icon-button" autoFocus aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={17}/></button></div>
-    {error ? <p role="alert">{error}</p> : src ? <img alt={entry.name} src={src} onError={() => setError("Не удалось открыть изображение.")}/> : <p>Открываю…</p>}
-  </dialog>;
 }
 
 export function ReviewPage({ reports, target, change, queue, blocked, running, setRunning, protectedBy, revision, notice, browse, open, moved }: {

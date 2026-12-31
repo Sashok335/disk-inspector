@@ -69,6 +69,7 @@ pub(super) struct Pending {
     path: PathBuf,
     identity: FileIdentity,
     offered: Vec<String>,
+    pub guard: Option<crate::review::Guard>,
 }
 
 fn wide(text: &OsStr) -> Vec<u16> {
@@ -123,7 +124,7 @@ fn is_windows_file(path: &str) -> bool {
     path == root || path.starts_with(&format!("{root}\\"))
 }
 
-fn local_fixed(path: &str) -> bool {
+pub(crate) fn local_fixed(path: &str) -> bool {
     let bytes = path.as_bytes();
     if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || &bytes[1..3] != b":\\" {
         return false;
@@ -174,6 +175,7 @@ impl Pending {
                 path,
                 identity: original,
                 offered: Vec::new(),
+                guard: None,
             },
             prepared,
         ))
@@ -232,6 +234,9 @@ impl Pending {
                 return self.conflict();
             }
         }
+        self.verify()?;
+        // Keep the retained copy open without write/delete sharing through the move.
+        let _keeper = self.guard.as_ref().map(|guard| guard.verify()).transpose()?;
         self.verify()?;
         match recycle_item(&self.path) {
             Ok(()) => Ok(Outcome::Recycled),

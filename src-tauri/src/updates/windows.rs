@@ -1,6 +1,6 @@
 use super::{
-    release::{status, verify, Asset, Release},
-    InstallError, UpdateProgress, UpdateStatus,
+    release::{rename_versioned_exe, status, verify, versioned_exe, Asset, Release},
+    ExeNameRepair, InstallError, UpdateProgress, UpdateStatus,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -45,6 +45,34 @@ impl Updater {
 
     fn error_file(&self) -> PathBuf {
         self.directory.join("install-error.txt")
+    }
+
+    pub fn exe_name_repair(&self) -> Option<ExeNameRepair> {
+        let target = std::env::current_exe().ok()?;
+        exe_name_repair(&target)
+    }
+
+    pub fn repair_exe_name(&self) -> Result<(), InstallError> {
+        let target =
+            std::env::current_exe().map_err(|_| "Не удалось определить путь приложения.")?;
+        let repair =
+            exe_name_repair(&target).ok_or("Имя файла уже соответствует версии приложения.")?;
+        let destination = target.with_file_name(repair.expected);
+        ensure_destination_available(&destination)?;
+        fs::create_dir_all(&self.directory)
+            .map_err(|_| "Не удалось подготовить папку данных Disk Inspector.")?;
+        let _ = fs::remove_file(self.error_file());
+        crate::platform::powershell(include_str!("rename.ps1"))
+            .env("DISK_INSPECTOR_UPDATE_PID", process::id().to_string())
+            .env("DISK_INSPECTOR_UPDATE_TARGET", target)
+            .env("DISK_INSPECTOR_UPDATE_DESTINATION", destination)
+            .env("DISK_INSPECTOR_UPDATE_ERROR", self.error_file())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Не удалось запустить переименование приложения.")?;
+        Ok(())
     }
 
     pub fn check(&self) -> Result<UpdateStatus, String> {
@@ -131,21 +159,7 @@ impl Updater {
             .map(|name| parent.join(name))
             .unwrap_or_else(|| target.clone());
         if destination != target {
-            match fs::symlink_metadata(&destination) {
-                Ok(_) => return Err(format!(
-                    "В папке уже есть {}. Перенеси этот файл или запусти скачанную версию вручную.",
-                    destination.display()
-                )
-                .into()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    return Err(format!(
-                        "Не удалось проверить путь для обновления {}.",
-                        destination.display()
-                    )
-                    .into())
-                }
-            }
+            ensure_destination_available(&destination)?;
         }
         // ReplaceFile requires the original, replacement and backup to reside on the same volume.
         let staging = staging_directory(parent).map_err(|error| {
@@ -199,6 +213,27 @@ impl Updater {
             .ok()?;
         let _ = fs::remove_file(path);
         Some(message)
+    }
+}
+
+fn exe_name_repair(target: &Path) -> Option<ExeNameRepair> {
+    let current = target.file_name()?.to_str()?;
+    let expected = versioned_exe(env!("CARGO_PKG_VERSION"));
+    rename_versioned_exe(current, &expected).then(|| ExeNameRepair {
+        current: current.to_owned(),
+        expected,
+    })
+}
+
+fn ensure_destination_available(destination: &Path) -> Result<(), InstallError> {
+    match fs::symlink_metadata(destination) {
+        Ok(_) => Err(format!(
+            "В папке уже есть файл или папка с именем {}.",
+            destination.display()
+        )
+        .into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(format!("Не удалось проверить новый путь {}.", destination.display()).into()),
     }
 }
 

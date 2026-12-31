@@ -134,7 +134,7 @@ fn location(
     })
 }
 
-fn known_locations(title: &str) -> Vec<Location> {
+pub(super) fn known_locations(title: &str) -> Vec<Location> {
     let title = title.trim().to_lowercase();
     let rules: &[(&str, &str, &str)] = match title.as_str() {
         "discord" => &[

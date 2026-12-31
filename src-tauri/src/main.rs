@@ -11,6 +11,7 @@ mod model;
 #[cfg(windows)]
 mod notifications;
 mod platform;
+mod review;
 mod scan;
 mod store;
 mod updates;
@@ -29,6 +30,7 @@ use tauri::{ipc::Channel, Manager, State};
 enum DiskOperation {
     Scan(Arc<AtomicBool>),
     Benchmark(Arc<AtomicBool>),
+    Duplicates(Arc<AtomicBool>),
     ClearHistory,
     InstallUpdate,
 }
@@ -133,6 +135,29 @@ async fn install_update(
     app: tauri::AppHandle,
     engine: State<'_, Engine>,
 ) -> Result<(), updates::InstallError> {
+    let updater = Arc::clone(&engine.updater);
+    restart_after_update(app, &engine, move || updater.install()).await
+}
+
+#[tauri::command]
+fn update_exe_name_repair(engine: State<'_, Engine>) -> Option<updates::ExeNameRepair> {
+    engine.updater.exe_name_repair()
+}
+
+#[tauri::command]
+async fn repair_update_exe_name(
+    app: tauri::AppHandle,
+    engine: State<'_, Engine>,
+) -> Result<(), updates::InstallError> {
+    let updater = Arc::clone(&engine.updater);
+    restart_after_update(app, &engine, move || updater.repair_exe_name()).await
+}
+
+async fn restart_after_update(
+    app: tauri::AppHandle,
+    engine: &Engine,
+    work: impl FnOnce() -> Result<(), updates::InstallError> + Send + 'static,
+) -> Result<(), updates::InstallError> {
     {
         let mut current = engine.current.lock().map_err(|error| error.to_string())?;
         let measuring = engine.measuring.lock().map_err(|error| error.to_string())?;
@@ -141,8 +166,7 @@ async fn install_update(
         }
         *current = Some(DiskOperation::InstallUpdate);
     }
-    let updater = Arc::clone(&engine.updater);
-    let result = tauri::async_runtime::spawn_blocking(move || updater.install())
+    let result = tauri::async_runtime::spawn_blocking(work)
         .await
         .unwrap_or_else(|error| Err(error.to_string().into()));
     if result.is_ok() {
@@ -187,7 +211,7 @@ async fn search_reports(engine: State<'_, Engine>, search: String, limit: u32) -
 
 #[tauri::command]
 async fn stream_search_reports(engine: State<'_, Engine>, request_id: String, search: String,
-    results: Channel<Vec<model::SearchHit>>) -> Result<(), String> {
+    filters: Option<store::SearchFilters>, results: Channel<Vec<model::SearchHit>>) -> Result<(), String> {
     let cancelled = Arc::new(AtomicBool::new(false));
     {
         let mut active = engine.searches.lock().map_err(|error| error.to_string())?;
@@ -198,7 +222,7 @@ async fn stream_search_reports(engine: State<'_, Engine>, request_id: String, se
     let worker_flag = cancelled.clone();
     let result = background(move || {
         if results.send(Vec::new()).is_err() { return Ok(()); }
-        store::stream_search(&database, &search, 301, worker_flag, |hits| results.send(hits).is_ok())
+        store::stream_search(&database, &search, &filters.unwrap_or_default(), 301, worker_flag, |hits| results.send(hits).is_ok())
             .map_err(|error| error.to_string())
     }).await;
     engine.searches.lock().map_err(|error| error.to_string())?.remove(&request_id);
@@ -505,7 +529,7 @@ async fn measure_apps(
     let cancelled = Arc::new(AtomicBool::new(false));
     {
         let disk = engine.current.lock().map_err(|error| error.to_string())?;
-        if matches!(disk.as_ref(), Some(DiskOperation::Benchmark(_) | DiskOperation::InstallUpdate)) {
+        if matches!(disk.as_ref(), Some(DiskOperation::Benchmark(_) | DiskOperation::Duplicates(_) | DiskOperation::InstallUpdate)) {
             return Err("Дождись завершения теста скорости или обновления.".into());
         }
         let mut current = engine.measuring.lock().map_err(|error| error.to_string())?;
@@ -608,6 +632,117 @@ async fn reveal_app_folder(
     background(move || platform::reveal(&path)).await
 }
 
+#[tauri::command]
+async fn review_scan(engine: State<'_, Engine>, scan_id: i64) -> Result<review::Review, String> {
+    let database = engine.database.clone();
+    let rules = engine.cleanup.database().to_owned();
+    let catalog = engine.catalog.lock().map_err(|e| e.to_string())?.clone();
+    background(move || review::recommendations(&database, &rules, scan_id, catalog)).await
+}
+
+#[tauri::command]
+async fn find_duplicates(
+    engine: State<'_, Engine>,
+    scan_id: i64,
+    scope: Option<i64>,
+    minimum: u64,
+    progress: Channel<usize>,
+) -> Result<Option<review::Matches>, String> {
+    let flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut current = engine.current.lock().map_err(|e| e.to_string())?;
+        if current.is_some() || engine.measuring.lock().map_err(|e| e.to_string())?.is_some() {
+            return Err("Дождись завершения текущей операции с диском.".into());
+        }
+        *current = Some(DiskOperation::Duplicates(flag.clone()));
+    }
+    let database = engine.database.clone();
+    let worker = flag.clone();
+    let result = background(move || {
+        review::duplicates(&database, scan_id, scope, minimum, worker, |n| progress.send(n).is_ok())
+    })
+    .await;
+    *engine.current.lock().map_err(|e| e.to_string())? = None;
+    if flag.load(Ordering::Relaxed) {
+        Ok(None)
+    } else {
+        result.map(Some)
+    }
+}
+
+#[tauri::command]
+fn cancel_duplicates(engine: State<'_, Engine>) -> Result<(), String> {
+    if let Some(DiskOperation::Duplicates(flag)) = engine.current.lock().map_err(|e| e.to_string())?.as_ref() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn preview_duplicate(
+    engine: State<'_, Engine>,
+    scan_id: i64,
+    entry_id: i64,
+) -> Result<tauri::ipc::Response, String> {
+    let database = engine.database.clone();
+    background(move || review::preview(&database, scan_id, entry_id))
+        .await
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+async fn stage_selection(
+    engine: State<'_, Engine>,
+    scan_id: i64,
+    selection: Vec<cleanup::Selection>,
+) -> Result<cleanup::Staged, String> {
+    #[cfg(windows)]
+    {
+        let database = engine.database.clone();
+        let cleanup = engine.cleanup.clone();
+        background(move || cleanup.stage_selection(&database, scan_id, selection)).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (engine, scan_id, selection);
+        Err("Очистка доступна в версии для Windows.".into())
+    }
+}
+
+#[tauri::command]
+async fn entry_properties(engine: State<'_, Engine>, scan_id: i64, entry_id: i64) -> Result<(), String> {
+    let db = engine.database.clone();
+    background(move || {
+        let path = store::entry_path(&db, scan_id, entry_id).map_err(|e| e.to_string())?;
+        if !Path::new(&path).exists() {
+            return Err("Объект больше не существует.".into());
+        }
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+            use windows_sys::Win32::UI::Shell::{SHObjectProperties, SHOP_FILEPATH};
+            let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+                    .ok()
+                    .map_err(|e| e.to_string())?;
+                let ok = SHObjectProperties(
+                    std::ptr::null_mut(),
+                    SHOP_FILEPATH as u32,
+                    name.as_ptr(),
+                    std::ptr::null(),
+                );
+                CoUninitialize();
+                if ok != 0 {
+                    return Ok(());
+                }
+            }
+        }
+        Err("Не удалось открыть свойства в Windows.".into())
+    })
+    .await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -640,6 +775,12 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            review_scan,
+            find_duplicates,
+            cancel_duplicates,
+            preview_duplicate,
+            stage_selection,
+            entry_properties,
             list_drives,
             disk_health,
             run_disk_benchmark,
@@ -647,6 +788,8 @@ fn main() {
             check_for_updates,
             download_update,
             install_update,
+            update_exe_name_repair,
+            repair_update_exe_name,
             update_install_error,
             open_update_download,
             cancel_disk_benchmark,

@@ -52,7 +52,7 @@ enum Child {
 enum ChildInfo {
     Skip,
     Directory,
-    File { logical: u64, offline: bool, usage: platform::Usage },
+    File { modified_ms: Option<i64>, logical: u64, offline: bool, usage: platform::Usage },
 }
 
 impl Children {
@@ -108,7 +108,7 @@ impl Child {
             #[cfg(windows)]
             Self::Ntfs(entry) => {
                 if entry.directory { return ChildInfo::Directory; }
-                return ChildInfo::File { logical: entry.logical, offline: entry.offline,
+                return ChildInfo::File { modified_ms: Some(entry.modified_ms), logical: entry.logical, offline: entry.offline,
                     usage: entry.usage.unwrap_or_else(offline_usage) };
             }
         };
@@ -118,7 +118,8 @@ impl Child {
         if !metadata.is_file() { return ChildInfo::Skip; }
         let offline = platform::offline(&metadata);
         let usage = if offline { offline_usage() } else { platform::usage(path, &metadata) };
-        ChildInfo::File { logical: metadata.len(), offline, usage }
+        let modified_ms = metadata.modified().ok().and_then(|v| v.duration_since(UNIX_EPOCH).ok()).map(|v| v.as_millis() as i64);
+        ChildInfo::File { modified_ms, logical: metadata.len(), offline, usage }
     }
 }
 
@@ -182,7 +183,7 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
     let children = Children::open(&root, volume).map_err(|error| format!("Не удалось прочитать папку: {error}"))?;
     // The rowid range streams the old tree in scan order without sorting its entries.
     let mut previous_entries = transaction.prepare("SELECT id, parent_id, name, name_key, path,
-        directory, bytes, logical_bytes, rule, category, estimated, shared
+        directory, bytes, logical_bytes, rule, category, estimated, shared, modified_ms
         FROM entries NOT INDEXED WHERE id >= ?1 AND id < ?1 + ?2 AND scan_id = ?3 ORDER BY id")?;
     let existing = if let Some(scan) = &previous {
         Some(previous_entries.query(params![scan.root_id, scan.files + scan.folders, scan.id])?)
@@ -192,7 +193,7 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
     let mut snapshot = Writer::new(&transaction, previous.as_ref(), existing, &root_text, &source_text, created_at);
     let (root_id, old_size) = snapshot.entry(Record {
         parent: None, name: &root_name, key: &root_name.to_lowercase(), path: &root_text, directory: true,
-        rule: root_rule, size: Size::default(), shared: false,
+        rule: root_rule, size: Size::default(), shared: false, modified_ms: None,
     })?;
     let mut roots = vec![Folder {
         id: root_id,
@@ -309,7 +310,7 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
             };
             let (id, old_size) = snapshot.entry(Record {
                 parent: Some(parent_id), name: &name, key: &key, path: &display_path(&path), directory: true,
-                rule, size: Size::default(), shared: false,
+                rule, size: Size::default(), shared: false, modified_ms: None,
             })?;
             roots.push(Folder {
                 id,
@@ -324,7 +325,7 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
             progress.folders += 1;
             continue;
         }
-        let ChildInfo::File { logical, offline, usage } = info else { continue; };
+        let ChildInfo::File { modified_ms, logical, offline, usage } = info else { continue; };
         #[cfg(windows)]
         let (logical, usage, verified) = if offline {
             (logical, usage, false)
@@ -340,7 +341,7 @@ fn walk(database: &Path, root: &Path, cancelled: &AtomicBool, use_usn: bool, all
         let bytes = if shared { 0 } else { usage.bytes };
         snapshot.entry(Record {
             parent: Some(parent_id), name: &name, key: &key, path: &display_path(&path), directory: false,
-            rule, size: Size { bytes, logical, estimated: usage.estimated }, shared,
+            rule, size: Size { bytes, logical, estimated: usage.estimated }, shared, modified_ms,
         })?;
         folder.size.bytes += bytes;
         folder.size.logical += logical;
@@ -565,7 +566,7 @@ mod tests {
             && branch.children.iter().any(|child| child.entry.name == "test-nested.txt")));
 
         let mut batches = Vec::new();
-        store::stream_search(&database, "TEST", 301, std::sync::Arc::new(AtomicBool::new(false)),
+        store::stream_search(&database, "TEST", &Default::default(), 301, std::sync::Arc::new(AtomicBool::new(false)),
             |hits| { batches.push(hits); true }).unwrap();
         assert_eq!(batches[0].len(), 1);
         assert_eq!(batches[0][0].scan_id, second.id);

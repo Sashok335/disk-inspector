@@ -8,6 +8,7 @@ export type BenchmarkRun = Benchmark & { historySaved: boolean };
 export type BenchmarkRecord = Benchmark & { id: number; measuredAt: number };
 export type UpdateStatus = { current: string; latest: string; available: boolean; downloadAvailable: boolean; ready: boolean };
 export type UpdateProgress = { received: number; total: number };
+export type ExeNameRepair = { current: string; expected: string };
 export type DiskHealth = {
   number: number;
   model: string | null;
@@ -59,7 +60,13 @@ export type FolderView = { folder: Entry; breadcrumbs: Entry[]; largestFolders: 
 export type MapBranch = { entry: Entry; children: MapBranch[] };
 export type EntryChange = { before: Entry | null; after: Entry | null };
 export type Comparison = { changes: EntryChange[]; hasMore: boolean };
-export type QueuedFile = { token: string; scanId: number; entry: Entry };
+export type Filters = { drive: string; extension: string; minBytes: number | null; maxBytes: number | null; fromMs: number | null; untilMs: number | null };
+export type Selection = { entry: Entry; keep?: number; hash?: string };
+export type Candidates = { count: number; bytes: number; files: Entry[] };
+export type Review = { cache: Candidates; temporary: Candidates; installers: Candidates; system: number;
+  leftovers: [string, Entry][]; catalogIncomplete: boolean; datesMissing: boolean };
+export type Duplicates = { groups: { hash: string; files: Entry[] }[]; checked: number; skipped: number; truncated: boolean };
+export type QueuedFile = { keeper?: string; token: string; scanId: number; entry: Entry };
 export type Staged = { files: QueuedFile[]; alreadyQueued: number; skipped: number; firstError: string | null };
 export type BatchItem = { token: string; recycled: boolean; locked: boolean; error: string | null };
 export type SearchHit = { scanId: number; entry: Entry };
@@ -109,13 +116,23 @@ export const api = {
   downloadUpdate: (onProgress: (progress: UpdateProgress) => void) =>
     invoke<void>("download_update", { progress: new Channel(onProgress) }),
   installUpdate: () => invoke<void>("install_update"),
+  exeNameRepair: () => invoke<ExeNameRepair | null>("update_exe_name_repair"),
+  repairExeName: () => invoke<void>("repair_update_exe_name"),
   updateInstallError: () => invoke<string | null>("update_install_error"),
   openUpdateDownload: () => invoke<void>("open_update_download"),
   cancelBenchmark: () => invoke<void>("cancel_disk_benchmark"),
   history: () => invoke<Scan[]>("scan_history"),
   clearHistory: () => invoke<number>("clear_scan_history"),
-  search: (requestId: string, search: string, append: (hits: SearchHit[]) => void) =>
-    invoke<void>("stream_search_reports", { requestId, search, results: new Channel(append) }),
+  search: (requestId: string, search: string, filters: Filters, append: (hits: SearchHit[]) => void) =>
+    invoke<void>("stream_search_reports", { requestId, search, filters, results: new Channel(append) }),
+  review: (scanId: number) => invoke<Review>("review_scan", { scanId }),
+  duplicates: (scanId: number, scope: number | null, minimum: number, onProgress: (done: number) => void) =>
+    invoke<Duplicates | null>("find_duplicates", { scanId, scope, minimum, progress: new Channel(onProgress) }),
+  cancelDuplicates: () => invoke<void>("cancel_duplicates"),
+  preview: (scanId: number, entryId: number) => invoke<ArrayBuffer>("preview_duplicate", { scanId, entryId }),
+  properties: (scanId: number, entryId: number) => invoke<void>("entry_properties", { scanId, entryId }),
+  stageSelection: (scanId: number, items: Selection[]) => invoke<Staged>("stage_selection", { scanId,
+    selection: items.map(({ entry, keep, hash }) => ({ id: entry.id, keep, hash })) }),
   cancelSearch: (requestId: string) => invoke<void>("cancel_report_search", { requestId }),
   protected: () => invoke<string[]>("protected_folders"),
   protect: (path: string, enabled: boolean) => invoke<string[]>("set_protected_folder", { path, enabled }),
@@ -240,6 +257,10 @@ const sampleEntries = [
   sample(70, archive, "backup.7z", 10.1, "archive", false),
   sample(71, archive, "Windows.iso", 3.6, "archive", false),
   sample(80, cache, "Кэш браузеров", 6.1, "cache"),
+  sample(81, cache, "media-cache.bin", 1.4, "cache", false),
+  sample(82, cache, "temp-export.tmp", 0.62, "cache", false),
+  sample(83, users, "Setup-2025.exe", 0.89, "installer", false),
+  sample(84, archive, "export-backup.mp4", 2.4, "video", false),
 ];
 
 export const demoDrive: Drive = { path: rootPath, label: "Локальный диск C", total: 512 * gib, free: 189.9 * gib };

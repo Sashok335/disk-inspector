@@ -7,6 +7,16 @@ use std::sync::Mutex;
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::local_fixed;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct Selection {
+    pub id: i64,
+    pub keep: Option<i64>,
+    pub hash: Option<String>,
+}
 
 #[cfg(windows)]
 use crate::{cleanup_state, platform, store::{self, CLEANUP_LIMIT}};
@@ -29,17 +39,18 @@ struct WindowsCleanup {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedFile {
-    token: String,
+    pub(crate) token: String,
     scan_id: i64,
     entry: Entry,
+    keeper: Option<String>,
 }
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Staged {
-    files: Vec<QueuedFile>,
+    pub(crate) files: Vec<QueuedFile>,
     already_queued: usize,
-    skipped: usize,
+    pub(crate) skipped: usize,
     first_error: Option<String>,
 }
 
@@ -98,6 +109,12 @@ impl Cleanup {
     }
 
     #[cfg(windows)]
+    fn reserved(state: &WindowsCleanup, path: &str) -> bool {
+        state.queue.values().filter_map(|file| file.guard.as_ref())
+            .any(|guard| guard.keeper.path.to_lowercase() == path.to_lowercase())
+    }
+
+    #[cfg(windows)]
     fn recycle_logged(&self, file: &mut windows::Pending, locker: Option<&str>) -> Result<Outcome, String> {
         let mut db = store::connect(&self.database).map_err(|error| error.to_string())?;
         let path = platform::display_path(file.path());
@@ -126,6 +143,12 @@ impl Cleanup {
             let (pending, prepared) = windows::Pending::from_report(entry)?;
             let db = store::connect(&self.database).map_err(|error| error.to_string())?;
             Self::check_protection(&pending, &cleanup_state::protected(&db).map_err(|error| error.to_string())?)?;
+            if Self::reserved(&state, &prepared.path) {
+                return Err("Эта копия нужна для проверки дубликатов в очереди.".into());
+            }
+            if state.queue.values().any(|file| file.path() == pending.path()) {
+                return Err("Этот файл уже в очереди. Проверь его в разделе «Очистка».".into());
+            }
             state.pending = Some(pending);
             Ok(prepared)
         }
@@ -146,6 +169,9 @@ impl Cleanup {
                     state.queue.remove(token);
                 }
                 return Ok(result);
+            }
+            if state.pending.as_ref().is_some_and(|p| Self::reserved(&state, &platform::display_path(p.path()))) {
+                return Err("Эта копия нужна для проверки дубликатов в очереди.".into());
             }
             let pending = state.pending
                 .as_mut()
@@ -182,30 +208,136 @@ impl Cleanup {
 
     #[cfg(windows)]
     pub fn stage(&self, scan_id: i64, entries: Vec<Entry>) -> Result<Staged, String> {
+        self.stage_with_guards(scan_id, entries, HashMap::new())
+    }
+
+    #[cfg(windows)]
+    pub fn stage_selection(
+        &self,
+        database: &std::path::Path,
+        scan_id: i64,
+        selection: Vec<Selection>,
+    ) -> Result<Staged, String> {
+        if selection.is_empty() || selection.len() > CLEANUP_LIMIT {
+            return Err("Выбери от 1 до 1000 объектов.".into());
+        }
+        let db = store::connect(database).map_err(|e| e.to_string())?;
+        let snapshot = db.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut guards = HashMap::new();
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        let mut keepers = HashSet::new();
+        for selected in selection {
+            if let (Some(keep), Some(hash)) = (selected.keep, selected.hash) {
+                if hash.len() != 64 || keep == selected.id {
+                    return Err("Проверь выбор копий.".into());
+                }
+                let candidate = store::report_file_in(&snapshot, scan_id, selected.id).map_err(|e| e.to_string())?;
+                let keeper = store::report_file_in(&snapshot, scan_id, keep).map_err(|e| e.to_string())?;
+                keepers.insert(keep);
+                guards.insert(
+                    selected.id,
+                    crate::review::Guard {
+                        candidate: candidate.clone(),
+                        keeper,
+                        hash,
+                    },
+                );
+                if seen.insert(candidate.id) {
+                    entries.push(candidate);
+                }
+            } else {
+                if selected.keep.is_some() {
+                    return Err("Повтори поиск дубликатов.".into());
+                }
+                for item in store::cleanup_files_in(&snapshot, scan_id, selected.id)? {
+                    if seen.insert(item.id) {
+                        entries.push(item);
+                    }
+                    if entries.len() > CLEANUP_LIMIT {
+                        break;
+                    }
+                }
+            }
+            if entries.len() > CLEANUP_LIMIT {
+                return Err("Выбери не более 1000 файлов за один раз.".into());
+            }
+        }
+        if !seen.is_disjoint(&keepers) {
+            return Err("Оставь хотя бы одну копию вне очереди.".into());
+        }
+        if entries.is_empty() {
+            return Err("Нет подходящих файлов в выбранных объектах.".into());
+        }
+        drop(snapshot);
+        self.stage_with_guards(scan_id, entries, guards)
+    }
+
+    #[cfg(windows)]
+    fn stage_with_guards(
+        &self,
+        scan_id: i64,
+        entries: Vec<Entry>,
+        mut guards: HashMap<i64, crate::review::Guard>,
+    ) -> Result<Staged, String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
-        let mut sources: HashSet<_> = state.queue.values().map(|pending| pending.path().to_owned()).collect();
+        let mut sources: HashSet<_> = state
+            .queue
+            .values()
+            .map(|pending| platform::display_path(pending.path()).to_lowercase())
+            .collect();
+        let mut reserved: HashSet<_> = state
+            .queue
+            .values()
+            .filter_map(|pending| pending.guard.as_ref().map(|g| g.keeper.path.to_lowercase()))
+            .collect();
         let db = store::connect(&self.database).map_err(|error| error.to_string())?;
         let rules = cleanup_state::protected(&db).map_err(|error| error.to_string())?;
         let mut staged = Staged::default();
         for entry in entries {
-            let result = windows::Pending::from_report(&entry).and_then(|(file, prepared)| {
+            let result = windows::Pending::from_report(&entry).and_then(|(mut file, prepared)| {
+                if reserved.contains(&prepared.path.to_lowercase()) {
+                    return Err("Эта копия нужна для проверки дубликатов в очереди.".into());
+                }
+                if let Some(guard) = guards.remove(&entry.id) {
+                    if sources.contains(&guard.keeper.path.to_lowercase()) {
+                        return Err("Сначала убери сохраняемую копию из очереди.".into());
+                    }
+                    file.guard = Some(guard);
+                }
                 Self::check_protection(&file, &rules)?;
                 Ok((file, prepared))
             });
             match result {
-                Ok((file, _)) if sources.contains(file.path()) => staged.already_queued += 1,
+                Ok((_, prepared)) if sources.contains(&prepared.path.to_lowercase()) => staged.already_queued += 1,
                 Ok((file, prepared)) if state.queue.len() < CLEANUP_LIMIT => {
-                    sources.insert(file.path().to_owned());
+                    sources.insert(prepared.path.to_lowercase());
+                    if let Some(guard) = &file.guard {
+                        reserved.insert(guard.keeper.path.to_lowercase());
+                    }
+                    if state.pending.as_ref().is_some_and(|p| p.path() == file.path()) {
+                        state.pending = None;
+                    }
+                    let keeper = file.guard.as_ref().map(|guard| guard.keeper.path.clone());
                     state.queue.insert(prepared.token.clone(), file);
-                    staged.files.push(QueuedFile { token: prepared.token, scan_id, entry });
+                    staged.files.push(QueuedFile {
+                        token: prepared.token,
+                        scan_id,
+                        entry,
+                        keeper,
+                    });
                 }
                 Ok(_) => {
                     staged.skipped += 1;
-                    staged.first_error.get_or_insert_with(|| format!("В очередь помещается до {CLEANUP_LIMIT} файлов."));
+                    staged
+                        .first_error
+                        .get_or_insert_with(|| format!("В очередь помещается до {CLEANUP_LIMIT} файлов."));
                 }
                 Err(error) => {
                     staged.skipped += 1;
-                    staged.first_error.get_or_insert_with(|| format!("{} · {error}", entry.name));
+                    staged
+                        .first_error
+                        .get_or_insert_with(|| format!("{} · {error}", entry.name));
                 }
             }
         }

@@ -25,6 +25,7 @@ pub struct NativeEntry {
     pub reference: u64,
     pub directory: bool,
     pub logical: u64,
+    pub modified_ms: i64,
     pub offline: bool,
     pub usage: Option<Usage>,
     pub needs_metadata: bool,
@@ -112,6 +113,7 @@ impl Directory {
         });
         Some(Some(NativeEntry {
             name: OsString::from_wide(name), reference: record.FileId as u64, directory,
+            modified_ms: record.LastWriteTime / 10_000 - 11_644_473_600_000,
             logical: record.EndOfFile.max(0) as u64, offline, usage, needs_metadata,
         }))
     }

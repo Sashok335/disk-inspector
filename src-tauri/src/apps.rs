@@ -347,3 +347,45 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+pub fn unclaimed_profiles(catalog: &Catalog) -> Vec<(String, String)> {
+    #[cfg(windows)]
+    {
+        let mut result = Vec::new();
+        for (title, alias) in [
+            ("Discord", "discord"),
+            ("Google Chrome", "chrome"),
+            ("Mozilla Firefox", "firefox"),
+            ("Visual Studio Code", "visual studio code"),
+            ("Spotify", "spotify"),
+            ("Steam", "steam"),
+            ("Telegram Desktop", "telegram"),
+            ("Docker Desktop", "docker"),
+            ("Epic Games Launcher", "epic games"),
+        ] {
+            if catalog.apps.iter().any(|app| app.name.to_lowercase().contains(alias)) {
+                continue;
+            }
+            for location in windows::known_locations(title) {
+                let profile = key(&location.path);
+                if location.role == "install"
+                    || catalog.apps.iter().flat_map(|app| &app.locations).any(|l| {
+                        let owner = key(&l.path);
+                        profile == owner
+                            || profile.starts_with(&(owner.clone() + "\\"))
+                            || owner.starts_with(&(profile.clone() + "\\"))
+                    })
+                {
+                    continue;
+                }
+                result.push((title.to_owned(), location.path));
+            }
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = catalog;
+        Vec::new()
+    }
+}

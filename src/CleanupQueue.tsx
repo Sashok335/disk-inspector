@@ -1,6 +1,6 @@
 import { ArrowDown, Clock3, FolderOpen, ListPlus, LockKeyhole, ScanLine, Trash2, X } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
-import { api, classification, count, demoStage, desktop, pathKey, size, type BatchItem, type Entry, type JournalEntry, type QueuedFile } from "./data";
+import { api, classification, count, demoStage, desktop, pathKey, size, type BatchItem, type Entry, type JournalEntry, type QueuedFile, type Selection, type Staged } from "./data";
 import type { Notice } from "./useApplications";
 
 const pageSize = 100;
@@ -27,8 +27,21 @@ export function useCleanupQueue(notify: (notice: Notice) => void, onRecycled: (f
   }
 
   function stage(scanId: number, entry: Entry, source: string) {
+    return stageMany(scanId, [{ entry }], source);
+  }
+
+  function stageMany(scanId: number, items: Selection[], source: string) {
     return run(async () => {
-      const staged = scanId <= 0 ? demoStage(entry, scanId, files) : await api.stage(scanId, entry.id);
+      const staged: Staged = scanId <= 0
+        ? { files: [], alreadyQueued: 0, skipped: 0, firstError: null }
+        : await api.stageSelection(scanId, items);
+      if (scanId <= 0) {
+        for (const { entry } of items) {
+          const subset = demoStage(entry, scanId, files.concat(staged.files.map(file => ({ ...file, source }))));
+          staged.files.push(...subset.files);
+          staged.alreadyQueued += subset.alreadyQueued;
+        }
+      }
       if (scanId <= 0) {
         const allowed = staged.files.filter(({ entry: file }) => !protectedBy(file.path));
         if (allowed.length < staged.files.length) {
@@ -88,7 +101,7 @@ export function useCleanupQueue(notify: (notice: Notice) => void, onRecycled: (f
     });
   }
 
-  return { files, failures, result, busy, progress, stage, unstage, recycle };
+  return { files, failures, result, busy, progress, stage, stageMany, unstage, recycle };
 }
 
 export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, onResolve, onJournal, scanBusy, onRescan }: {
@@ -169,6 +182,7 @@ export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, o
                 <div className="queue-file">
                   <strong>{entry.name}</strong><code>{entry.path}</code>
                   <small title={rule.detail}>{[owner, rule.label, rule.detail].filter(Boolean).join(" · ")}</small>
+                  {file.keeper && <small>Останется копия · {file.keeper}</small>}
                   {(protectedFolder || failure?.error) && <small className="error-text" role="status">
                     {protectedFolder ? `Защищено · ${protectedFolder}` : failure?.error}</small>}
                 </div>

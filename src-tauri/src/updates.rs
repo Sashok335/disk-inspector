@@ -23,6 +23,12 @@ pub struct UpdateProgress {
 }
 
 #[derive(Serialize)]
+pub struct ExeNameRepair {
+    current: String,
+    expected: String,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallError {
     message: String,
@@ -74,16 +80,23 @@ mod release {
 
     impl Asset {
         pub(super) fn renamed_exe(&self, current_name: &str) -> Option<&str> {
-            let current = current_name.to_ascii_lowercase();
-            let version = current
-                .strip_prefix("disk-inspector-")?
-                .strip_suffix("-windows-x64.exe")?;
-            if Version::parse(version).is_ok() && !self.name.eq_ignore_ascii_case(current_name) {
-                Some(&self.name)
-            } else {
-                None
-            }
+            rename_versioned_exe(current_name, &self.name).then_some(&self.name)
         }
+    }
+
+    pub(super) fn versioned_exe(version: &str) -> String {
+        format!("Disk-Inspector-{version}-Windows-x64.exe")
+    }
+
+    pub(super) fn rename_versioned_exe(current: &str, expected: &str) -> bool {
+        if expected.eq_ignore_ascii_case(current) {
+            return false;
+        }
+        current
+            .to_ascii_lowercase()
+            .strip_prefix("disk-inspector-")
+            .and_then(|name| name.strip_suffix("-windows-x64.exe"))
+            .is_some_and(|version| Version::parse(version).is_ok())
     }
 
     pub(super) fn status(
@@ -97,7 +110,7 @@ mod release {
             .filter(|version| version.pre.is_empty())
             .ok_or("GitHub вернул некорректный номер стабильной версии.")?;
         let available = latest.cmp_precedence(&installed).is_gt();
-        let name = format!("Disk-Inspector-{latest}-Windows-x64.exe");
+        let name = versioned_exe(&latest.to_string());
         let asset = available
             .then(|| {
                 let item = release
@@ -182,6 +195,14 @@ impl Updater {
 
     pub fn install(&self) -> Result<(), InstallError> {
         Err("Установка обновлений доступна в Windows.".into())
+    }
+
+    pub fn exe_name_repair(&self) -> Option<ExeNameRepair> {
+        None
+    }
+
+    pub fn repair_exe_name(&self) -> Result<(), InstallError> {
+        Err("Переименование приложения доступно в Windows.".into())
     }
 
     pub fn take_install_error(&self) -> Option<String> {

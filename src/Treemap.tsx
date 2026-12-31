@@ -6,9 +6,10 @@ import { classification, size, type Entry } from "./data";
 type Node = { entry?: Entry; children?: Node[] };
 const percentage = new Intl.NumberFormat("ru-RU", { style: "percent", maximumFractionDigits: 1 });
 
-export function Treemap({ items, selected, onOpen, totalBytes, empty }: {
+export function Treemap({ items, selected, onOpen, onMenu, totalBytes, empty }: {
   items: Entry[];
   selected: number | undefined;
+  onMenu: import("./EntryMenu").OpenMenu;
   onOpen: (entry: Entry) => void;
   totalBytes: number;
   empty: string;
@@ -63,7 +64,7 @@ export function Treemap({ items, selected, onOpen, totalBytes, empty }: {
             aria-label={`${entry.name} · ${size(entry.bytes)}`}
             aria-pressed={entry.directory ? undefined : entry.id === selected}
             title={`${entry.name} · ${size(entry.bytes)}`}
-            onClick={() => onOpen(entry)}
+            onContextMenu={e => onMenu(e, entry)} onClick={() => onOpen(entry)}
           >
             {width > 64 && height > 35 && (
               <span className="tile-label">

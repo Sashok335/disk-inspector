@@ -59,7 +59,6 @@ pub fn set_protected(database: &Path, path: &str, enabled: bool) -> Result<Vec<S
     protected(&db).map_err(|error| error.to_string())
 }
 
-#[cfg(any(windows, test))]
 pub fn protected_by<'a>(path: &str, folders: &'a [String]) -> Option<&'a str> {
     let candidate = path_key(path);
     folders.iter().find(|folder| {

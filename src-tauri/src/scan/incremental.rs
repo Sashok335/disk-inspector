@@ -8,7 +8,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const MAX_DIRECTORIES: usize = 200_000;
 const MAX_CHECKPOINT_BYTES: usize = 32 * 1024 * 1024;
 

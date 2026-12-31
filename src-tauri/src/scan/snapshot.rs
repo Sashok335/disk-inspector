@@ -17,6 +17,7 @@ pub(super) struct Record<'a> {
     pub rule: Rule,
     pub size: Size,
     pub shared: bool,
+    pub modified_ms: Option<i64>,
 }
 
 struct Destination<'db> {
@@ -57,6 +58,7 @@ impl<'db, 'rows> Writer<'db, 'rows> {
                     && row.get_ref(8)?.as_str().ok() == Some(entry.rule.id)
                     && row.get_ref(9)?.as_str().ok() == Some(entry.rule.category)
                     && row.get::<_, bool>(11)? == entry.shared
+                    && row.get::<_, Option<i64>>(12)? == entry.modified_ms
                     && (entry.directory || size == entry.size)
                 {
                     self.count += 1;
@@ -68,7 +70,7 @@ impl<'db, 'rows> Writer<'db, 'rows> {
         output.insert.execute(params![
             output.root_id + index, output.scan_id, entry.parent.map(|id| output.root_id + id),
             entry.name, entry.key, entry.path, entry.directory, entry.size.bytes, entry.size.logical,
-            entry.rule.id, entry.rule.category, entry.size.estimated, entry.shared,
+            entry.rule.id, entry.rule.category, entry.size.estimated, entry.shared, entry.modified_ms,
         ])?;
         self.count += 1;
         Ok((index, None))
@@ -121,9 +123,9 @@ impl<'db, 'rows> Writer<'db, 'rows> {
         let first = previous.root_id + first;
         let shifted = output.root_id + index - first;
         let mut copy = db.prepare_cached("INSERT INTO entries
-            (id, scan_id, parent_id, name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared)
+            (id, scan_id, parent_id, name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared, modified_ms)
             SELECT id + ?1, ?2, CASE WHEN id = ?3 THEN ?4 ELSE parent_id + ?1 END,
-                name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared
+                name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared, modified_ms
             FROM entries NOT INDEXED WHERE id >= ?5 AND id < ?6 AND scan_id = ?7 ORDER BY id")?;
         let end = first + count;
         let mut start = first;
@@ -155,16 +157,16 @@ impl<'db, 'rows> Writer<'db, 'rows> {
             if let Some(previous) = self.previous.filter(|_| self.count > 0) {
                 let offset = root_id - previous.root_id;
                 self.db.execute("INSERT INTO entries
-                    (id, scan_id, parent_id, name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared)
-                    SELECT id + ?1, ?2, parent_id + ?1, name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared
+                    (id, scan_id, parent_id, name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared, modified_ms)
+                    SELECT id + ?1, ?2, parent_id + ?1, name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared, modified_ms
                     FROM entries NOT INDEXED WHERE id >= ?3 AND id < ?4 AND scan_id = ?5 ORDER BY id",
                     params![offset, scan_id, previous.root_id, previous.root_id + self.count, previous.id])?;
             }
             self.destination = Some(Destination {
                 scan_id, root_id,
                 insert: self.db.prepare("INSERT INTO entries
-                    (id, scan_id, parent_id, name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)")?,
+                    (id, scan_id, parent_id, name, name_key, path, directory, bytes, logical_bytes, rule, category, estimated, shared, modified_ms)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)")?,
                 update: self.db.prepare("UPDATE entries SET bytes = ?1, logical_bytes = ?2, estimated = ?3 WHERE id = ?4")?,
             });
         }

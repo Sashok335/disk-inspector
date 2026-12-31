@@ -5,7 +5,7 @@ use std::{collections::HashSet, path::Path, sync::{atomic::{AtomicBool, Ordering
 pub const HISTORY_LIMIT: usize = 8;
 const SCAN_COLUMNS: &str = "id, root_id, root, created_at, files, folders, bytes,
     logical_bytes, skipped, estimated_files, duration_ms, source, free_bytes";
-const ENTRY_COLUMNS: &str = "id, parent_id, name, path, directory, bytes,
+pub(crate) const ENTRY_COLUMNS: &str = "id, parent_id, name, path, directory, bytes,
     logical_bytes, rule, estimated, shared";
 pub const CLEANUP_LIMIT: usize = 1000;
 
@@ -86,6 +86,10 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
             schema.execute_batch(&format!("ALTER TABLE scans ADD COLUMN {declaration};"))?;
         }
     }
+    if !schema.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name = 'modified_ms')",
+        [], |row| row.get::<_, bool>(0))? {
+        schema.execute_batch("ALTER TABLE entries ADD COLUMN modified_ms INTEGER;")?;
+    }
     schema.commit()
 }
 
@@ -109,7 +113,7 @@ fn scan(row: &Row<'_>) -> rusqlite::Result<Scan> {
     })
 }
 
-fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
+pub(crate) fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
     entry_at(row, 0)
 }
 
@@ -157,44 +161,114 @@ pub fn clear_history(path: &Path) -> rusqlite::Result<usize> {
     Ok(deleted)
 }
 
-pub fn stream_search(database: &Path, search: &str, limit: u32, cancelled: Arc<AtomicBool>,
-    mut send: impl FnMut(Vec<SearchHit>) -> bool) -> rusqlite::Result<()> {
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SearchFilters {
+    pub drive: String,
+    pub extension: String,
+    pub min_bytes: Option<i64>,
+    pub max_bytes: Option<i64>,
+    pub from_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+}
+
+pub fn stream_search(
+    database: &Path,
+    search: &str,
+    filters: &SearchFilters,
+    limit: u32,
+    cancelled: Arc<AtomicBool>,
+    mut send: impl FnMut(Vec<SearchHit>) -> bool,
+) -> rusqlite::Result<()> {
     let search = search.trim().to_lowercase();
-    if search.chars().count() < 2 { return Ok(()); }
+    let ext = filters.extension.trim().trim_start_matches('.').to_lowercase();
+    let suffix = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}")
+    };
+    let drive = filters.drive.trim().to_ascii_lowercase();
+    if search.chars().count() < 2
+        && suffix.is_empty()
+        && drive.is_empty()
+        && filters.min_bytes.is_none()
+        && filters.max_bytes.is_none()
+        && filters.from_ms.is_none()
+        && filters.until_ms.is_none()
+    {
+        return Ok(());
+    }
     let db = connect(database)?;
     let interrupt = cancelled.clone();
     db.progress_handler(1_000, Some(move || interrupt.load(Ordering::Relaxed)));
     let snapshot = db.unchecked_transaction()?;
-    let scope = if cfg!(windows) { "lower(rtrim(coalesce(source, root), char(92) || '/'))" }
-        else { "rtrim(coalesce(source, root), '/')" };
+    let scope = if cfg!(windows) {
+        "lower(rtrim(coalesce(source, root), char(92) || '/'))"
+    } else {
+        "rtrim(coalesce(source, root), '/')"
+    };
     let sources = {
-        let mut query = snapshot.prepare(&format!("SELECT id, root_id, files + folders FROM scans
-            WHERE id IN (SELECT max(id) FROM scans GROUP BY {scope}) ORDER BY id DESC"))?;
-        let rows = query.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)))?;
+        let mut query = snapshot.prepare(&format!(
+            "SELECT id, root_id, files + folders FROM scans
+            WHERE id IN (SELECT max(id) FROM scans GROUP BY {scope}) ORDER BY id DESC"
+        ))?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+        })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     // Report entries occupy one rowid range, allowing SQLite to yield matches without a sort.
-    let mut query = snapshot.prepare(&format!("SELECT {ENTRY_COLUMNS} FROM entries NOT INDEXED
-        WHERE id > ?1 AND id < ?2 AND scan_id = ?3 AND instr(name_key, ?4) > 0 ORDER BY id"))?;
+    let mut query = snapshot.prepare(&format!(
+        "SELECT {ENTRY_COLUMNS} FROM entries NOT INDEXED
+        WHERE id > ?1 AND id < ?2 AND scan_id = ?3 AND instr(name_key, ?4) > 0
+          AND (?5 = '' OR lower(substr(path,1,length(?5))) = ?5)
+          AND (?6 = '' OR (directory = 0 AND substr(name_key, -length(?6)) = ?6))
+          AND (?7 IS NULL OR bytes >= ?7) AND (?8 IS NULL OR bytes <= ?8)
+          AND (?9 IS NULL OR modified_ms >= ?9) AND (?10 IS NULL OR modified_ms < ?10)
+        ORDER BY id"
+    ))?;
     let mut seen = HashSet::new();
     let mut batch = Vec::new();
     let mut last_send = Instant::now();
     let limit = limit.clamp(1, 301) as usize;
     for (scan_id, root, entries) in sources {
-        let mut rows = query.query(params![root, root.saturating_add(entries), scan_id, search])?;
+        let mut rows = query.query(params![
+            root,
+            root.saturating_add(entries),
+            scan_id,
+            search,
+            drive,
+            suffix,
+            filters.min_bytes,
+            filters.max_bytes,
+            filters.from_ms,
+            filters.until_ms
+        ])?;
         while let Some(row) = rows.next()? {
-            if cancelled.load(Ordering::Relaxed) { return Ok(()); }
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             let entry = entry(row)?;
-            let path = if cfg!(windows) { entry.path.to_lowercase() } else { entry.path.clone() };
-            if !seen.insert(path) { continue; }
+            let path = if cfg!(windows) {
+                entry.path.to_lowercase()
+            } else {
+                entry.path.clone()
+            };
+            if !seen.insert(path) {
+                continue;
+            }
             batch.push(SearchHit { scan_id, entry });
             let complete = seen.len() == limit;
             if complete || seen.len() == 1 || batch.len() >= 24 || last_send.elapsed() >= Duration::from_millis(40) {
-                if !send(std::mem::take(&mut batch)) || complete { return Ok(()); }
+                if !send(std::mem::take(&mut batch)) || complete {
+                    return Ok(());
+                }
                 last_send = Instant::now();
             }
         }
-        if !batch.is_empty() && !send(std::mem::take(&mut batch)) { return Ok(()); }
+        if !batch.is_empty() && !send(std::mem::take(&mut batch)) {
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -270,12 +344,13 @@ pub fn entry_path(path: &Path, scan_id: i64, entry_id: i64) -> rusqlite::Result<
 }
 
 pub fn report_file(path: &Path, scan_id: i64, entry_id: i64) -> rusqlite::Result<Entry> {
-    connect(path)?.query_row(
-        &format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE scan_id = ?1 AND id = ?2
-            AND directory = 0 AND rule NOT IN ('windows', 'system-file', 'recycle', 'cloud')"),
-        params![scan_id, entry_id],
-        entry,
-    )
+    report_file_in(&connect(path)?, scan_id, entry_id)
+}
+
+pub fn report_file_in(db:&Connection, scan_id:i64, entry_id:i64) -> rusqlite::Result<Entry> {
+    db.prepare_cached(&format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE scan_id = ?1 AND id = ?2
+            AND directory = 0 AND rule NOT IN ('windows', 'system-file', 'recycle', 'cloud')"))?
+        .query_row(params![scan_id, entry_id],entry)
 }
 
 pub fn find_folder(database: &Path, scan_id: i64, location: &str) -> rusqlite::Result<Option<i64>> {
@@ -422,7 +497,15 @@ pub fn compare(
 
 pub fn cleanup_files(database: &Path, scan_id: i64, entry_id: i64) -> Result<Vec<Entry>, String> {
     let connection = connect(database).map_err(|error| error.to_string())?;
-    let mut query = connection.prepare(&format!(
+    let files = cleanup_files_in(&connection, scan_id, entry_id)?;
+    if files.is_empty() {
+        return Err("В этом объекте нет доступных для очистки файлов из отчёта.".into());
+    }
+    Ok(files)
+}
+
+pub fn cleanup_files_in(connection:&Connection, scan_id:i64, entry_id:i64) -> Result<Vec<Entry>,String> {
+    let mut query = connection.prepare_cached(&format!(
         "WITH RECURSIVE tree(id, directory) AS (
             SELECT id, directory FROM entries WHERE scan_id = ?1 AND id = ?2 AND parent_id IS NOT NULL
                 AND rule NOT IN ('windows', 'system-file', 'recycle', 'cloud')
@@ -438,9 +521,6 @@ pub fn cleanup_files(database: &Path, scan_id: i64, entry_id: i64) -> Result<Vec
     let files: Vec<_> = rows.collect::<rusqlite::Result<_>>().map_err(|error| error.to_string())?;
     if files.len() > CLEANUP_LIMIT {
         return Err(format!("В папке больше {CLEANUP_LIMIT} подходящих файлов. Выбери вложенную папку или отдельные файлы."));
-    }
-    if files.is_empty() {
-        return Err("В этом объекте нет доступных для очистки файлов из отчёта.".into());
     }
     Ok(files)
 }

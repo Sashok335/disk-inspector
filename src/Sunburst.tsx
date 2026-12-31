@@ -48,10 +48,11 @@ function sectorPath({ depth, start, end }: Sector) {
     L ${point(to, inner)} A ${inner} ${inner} 0 ${large} 0 ${point(from, inner)} Z`;
 }
 
-export function Sunburst({ branches, folder, selected, onOpen, empty }: {
+export function Sunburst({ branches, folder, selected, onOpen, onMenu, empty }: {
   branches: MapBranch[];
   folder: Entry;
   selected: number | undefined;
+  onMenu: import("./EntryMenu").OpenMenu;
   onOpen: (entry: Entry) => void;
   empty: string;
 }) {
@@ -77,7 +78,7 @@ export function Sunburst({ branches, folder, selected, onOpen, empty }: {
               aria-pressed={entry && !entry.directory ? entry.id === selected : undefined}
               onPointerEnter={() => setPreview(sector)} onPointerLeave={() => setPreview(null)}
               onFocus={() => setPreview(sector)} onBlur={() => setPreview(null)}
-              onClick={activate} onKeyDown={(event) => {
+              onContextMenu={e => entry && onMenu(e, entry)} onClick={activate} onKeyDown={(event) => {
                 if (entry && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); activate(); }
               }}><title>{label}</title></path>;
           })}
@@ -95,7 +96,7 @@ export function Sunburst({ branches, folder, selected, onOpen, empty }: {
         <ul className="sunburst-legend" aria-label="Крупнейшие объекты папки">
           {sectors.filter(({ entry, depth }) => entry && depth === 0).slice(0, 6).map((sector) => (
             <li key={sector.key}><button type="button" className={preview?.key === sector.key ? "preview" : undefined}
-              title={sector.entry!.name} onClick={() => onOpen(sector.entry!)}
+              onContextMenu={e => onMenu(e, sector.entry!)} title={sector.entry!.name} onClick={() => onOpen(sector.entry!)}
               onPointerEnter={() => setPreview(sector)} onPointerLeave={() => setPreview(null)}
               onFocus={() => setPreview(sector)} onBlur={() => setPreview(null)}>
               <i style={{ backgroundColor: sector.color }} aria-hidden="true" />
@@ -108,11 +109,12 @@ export function Sunburst({ branches, folder, selected, onOpen, empty }: {
   );
 }
 
-export function SunburstMap({ scanId, folder, demo, selected, onOpen }: {
+export function SunburstMap({ scanId, folder, demo, selected, onOpen, onMenu }: {
   scanId: number;
   folder: Entry;
   demo: boolean;
   selected: number | undefined;
+  onMenu: import("./EntryMenu").OpenMenu;
   onOpen: (entry: Entry) => void;
 }) {
   const [branches, setBranches] = useState<MapBranch[] | null>(null);
@@ -143,5 +145,5 @@ export function SunburstMap({ scanId, folder, demo, selected, onOpen }: {
     <button className="button secondary" type="button" onClick={() => { setError(null); setAttempt(attempt + 1); }}>Повторить</button>
   </div>;
   if (!branches) return <p className="tool-empty quiet" role="status">Загружаю уровни карты…</p>;
-  return <Sunburst branches={branches} folder={folder} selected={selected} onOpen={onOpen} empty="Здесь нет объектов с ненулевым размером" />;
+  return <Sunburst branches={branches} folder={folder} selected={selected} onMenu={onMenu} onOpen={onOpen} empty="Здесь нет объектов с ненулевым размером" />;
 }

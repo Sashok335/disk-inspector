@@ -962,6 +962,12 @@ fn main() {
                 uninstalling: AtomicBool::new(false),
                 cleanup: Arc::new(cleanup::Cleanup::new(cleanup_database)),
             });
+            // Keep WebView settings and SQLite together for both normal and isolated profiles.
+            let window = app.config().app.windows.iter().find(|cfg|cfg.label=="main")
+                .ok_or("Missing main window configuration")?;
+            tauri::WebviewWindowBuilder::from_config(app,window)?
+                .data_directory(directory)
+                .build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

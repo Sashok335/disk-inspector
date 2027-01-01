@@ -97,10 +97,29 @@ fn snapshot(dir: &Path, source: &Path) -> Result<(), String> {
     if target.exists() {
         return Err("История уже скопирована.".into());
     }
-    let partial = dir.join("import-in-progress.sqlite3");
-    let _guard = fs::File::create_new(&partial)
-        .map_err(|_| "Импорт уже идёт или осталась незавершённая копия.")?;
-    drop(_guard);
+    let pages: u64 = src
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .map_err(err)?;
+    let page_size: u64 = src
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .map_err(err)?;
+    let required = pages.saturating_mul(page_size);
+    if crate::platform::free_space(dir)
+        .is_some_and(|available| available < required.saturating_add(32 * MAX))
+    {
+        return Err(format!(
+            "Для копии нужно не менее {} МиБ свободного места.",
+            required.div_ceil(MAX) + 32
+        ));
+    }
+    // A previous interrupted import must not block a retry or supply stale WAL pages.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let scratch = dir.join(format!("snapshot-{}-{stamp}", std::process::id()));
+    fs::create_dir(&scratch).map_err(err)?;
+    let partial = scratch.join("index.sqlite3");
     let result = (|| {
         src.backup("main", &partial, None).map_err(err)?;
         store::initialize(&partial).map_err(err)?;
@@ -117,7 +136,7 @@ fn snapshot(dir: &Path, source: &Path) -> Result<(), String> {
         // Hard links are create-only, including during simultaneous imports.
         fs::hard_link(&partial, &target).map_err(err)
     })();
-    let _ = fs::remove_file(&partial);
+    let _ = fs::remove_dir_all(&scratch);
     result
 }
 
@@ -132,7 +151,11 @@ fn legacy_settings(app: &tauri::AppHandle, source: &Path, dir: &Path) -> Result<
     if !original.is_dir() {
         return Err("Локальные настройки WebView2 версии 1.5 не найдены.".into());
     }
-    let scratch = dir.join(format!("import-webview-{}", std::process::id()));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let scratch = dir.join(format!("import-webview-{}-{stamp}", std::process::id()));
     fs::create_dir(&scratch).map_err(err)?;
     let result = (|| {
         let target = scratch.join(relative);
@@ -182,7 +205,7 @@ pub fn profile(app: tauri::AppHandle, db: &Path, action: &str) -> Result<Profile
     let dir = db.parent().ok_or("Профиль недоступен.")?;
     let source = dir.with_file_name("local.diskinspector.desktop");
     if source == dir {
-        return Err("Выбери отдельную папку профиля альфы.".into());
+        return Err("Выбери отдельную папку тестового профиля.".into());
     }
     let available = source.join("index.sqlite3").is_file();
     let mut warning = None;
@@ -247,7 +270,13 @@ mod tests {
             [],
         )
         .unwrap();
+        let interrupted = dir.join("import-in-progress.sqlite3");
+        fs::write(&interrupted, b"leave unrelated bytes alone").unwrap();
         snapshot(&dir, &stable).unwrap();
+        assert_eq!(
+            fs::read(&interrupted).unwrap(),
+            b"leave unrelated bytes alone"
+        );
         assert!(snapshot(&dir, &stable).is_err());
         assert!(store::history(&database(&dir)).unwrap().is_empty());
         fs::write(dir.join(FLAG), "1").unwrap();

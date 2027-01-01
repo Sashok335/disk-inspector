@@ -950,7 +950,7 @@ function App() {
             onClick={() => updateReady ? updates.showPrompt() : navigate("settings")}><ArrowDownToLine size={15} aria-hidden="true" />
             {updates.release?.available ? `Обновление ${updates.release.latest}` : "Обновление не установилось"}</button>}
           {tab !== "settings" && <><span className={showingDemo ? "state-pill demo" : "state-pill"}>
-            <i aria-hidden="true" />{showingDemo ? "Демо-данные" : "2.0 · Альфа"}
+            <i aria-hidden="true" />{showingDemo ? "Демо-данные" : "2.0 · Бета 1"}
           </span>
           {tab === "apps" ? (
             application.measuring ? (
@@ -1133,7 +1133,7 @@ function App() {
           {!activeReport ? <>
             <section className="panel storage-start">
               {driveList}
-              {desktop && !session && !loadingStorage && <p className="start-tip">Выбери диск или перетащи сюда папку. У альфы отдельный профиль. Перед очисткой проверь защищённые папки в настройках.</p>}
+              {desktop && !session && !loadingStorage && <p className="start-tip">Выбери диск или перетащи сюда папку. У тестовой версии отдельный профиль. Перед очисткой проверь защищённые папки в настройках.</p>}
               {!session && <div className="start-actions">
                 {!loadingStorage && targetPath && !capacity && <span className="start-target" title={targetPath}>{targetPath}</span>}
                 <div>{scanActions}</div>

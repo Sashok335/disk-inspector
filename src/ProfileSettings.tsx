@@ -83,14 +83,14 @@ export function ProfileSettings({folders,disabled}:{folders:string[];disabled:bo
     <div><button className="button secondary" disabled={locked} onClick={()=>void run(save)}><Download size={15}/>Сохранить JSON</button>
       <button className="button secondary" disabled={locked} onClick={()=>void run(()=>inspect(false))}><Upload size={15}/>Загрузить JSON</button></div>
     <h3>История сканов 1.5.0</h3>
-    <p>{state?.imported ? (state.active?"Открыта отдельная копия истории 1.5.0.":"Открыта исходная история альфы.") :
+    <p>{state?.imported ? (state.active?"Открыта отдельная копия истории 1.5.0.":"Открыта исходная история беты.") :
       "Закрой версию 1.5.0 перед переносом. История будет скопирована отдельно. Исходные отчёты обеих версий сохранятся."}</p>
     <div>{state?.available && <button className="button secondary" disabled={locked} onClick={()=>void run(()=>inspect(true))}>
       <FolderInput size={16}/>{state.imported?"Настройки из 1.5.0":"Перенести из 1.5.0"}</button>}
       {state && !state.imported && !state.available && <span className="quiet">Стандартный профиль 1.5.0 не найден.</span>}
       {state?.imported && <button className="button secondary" disabled={locked} onClick={()=>void run(async()=>{
         setState(await profile(state.next?"original":"imported"));
-      })}>{state.next?"Выбрать историю альфы":"Выбрать копию 1.5.0"}</button>}</div>
+      })}>{state.next?"Выбрать историю беты":"Выбрать копию 1.5.0"}</button>}</div>
     {busy && <p role="status">Работаю с профилем…</p>}
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}

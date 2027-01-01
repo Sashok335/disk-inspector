@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Disk Inspector",
-  "version": "2.0.0-alpha.7",
+  "version": "2.0.0-beta.1",
   "identifier": "local.diskinspector.desktop.preview",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,7 +12,8 @@
   "app": {
     "windows": [{
       "label": "main",
-      "title": "Disk Inspector 2.0 · Альфа",
+      "create": false,
+      "title": "Disk Inspector 2.0 · Бета",
       "width": 1400,
       "height": 900,
       "minWidth": 800,

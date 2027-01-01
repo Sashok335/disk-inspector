@@ -1,6 +1,6 @@
-import { Activity, ChevronDown, HardDrive, RefreshCw, X } from "lucide-react";
+import { Activity, HardDrive, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { DiskBenchmarkPanel } from "./DiskBenchmark";
+import { DiskBenchmarkPanel, Trace } from "./DiskBenchmark";
 import { api, count, desktop, driveLabel, pathKey, size, type DiskHealth, type Drive } from "./data";
 
 const statuses: Record<DiskHealth["status"], string> = {
@@ -15,6 +15,10 @@ const busNames: Record<string, string> = {
 };
 const demoDisks: DiskHealth[] = [{
   number: 0, model: "NVMe SSD", bus: "NVMe", bytes: 512 * 1024 ** 3, volumes: ["C:"],
+  history:[32,35,38,33,34,41,43,38,39,36].map((temperature,i)=>({
+    stamp:Date.now()-(9-i)*3600000,temperature,wear:3,status:"healthy"
+  })),
+  correctedReads:0,correctedWrites:0,maxTemperature:49,cycles:340,
   status: "healthy", counterAccessDenied: false, temperature: 36, wear: 3, powerOnHours: 2408, readErrors: 0, writeErrors: 0,
 }];
 
@@ -34,6 +38,7 @@ export function DiskHealthDialog({ volume, drives, benchmarkBlocked, onRefreshDr
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
   const [selected, setSelected] = useState(pathKey(volume.path));
+  const [page,setPage]=useState<"speed"|"smart"|"history">("speed");
   const [testing, setTesting] = useState(false);
   const [disks, setDisks] = useState<DiskHealth[]>([]);
   const [loading, setLoading] = useState(false);
@@ -50,12 +55,21 @@ export function DiskHealthDialog({ volume, drives, benchmarkBlocked, onRefreshDr
   const meta = [bus, capacity, related].filter(Boolean).join(" · ");
   const readings = disk && [
     { label: "Температура", value: disk.temperature, unit: " °C" },
+    { label: "Максимальная температура", value:disk.maxTemperature??null, unit:" °C" },
     { label: "Износ", value: disk.wear, unit: "%" },
     { label: "Время работы", value: disk.powerOnHours, unit: " ч" },
+    { label: "Циклы запуска и остановки", value: disk.cycles??null },
+    { label: "Исправленные ошибки чтения", value:disk.correctedReads??null },
+    { label: "Исправленные ошибки записи", value:disk.correctedWrites??null },
+    { label: "Макс. задержка чтения", value:disk.maxReadLatency??null,unit:" мс" },
+    { label: "Макс. задержка записи", value:disk.maxWriteLatency??null,unit:" мс" },
     { label: "Неисправленные ошибки чтения", value: disk.readErrors },
     { label: "Неисправленные ошибки записи", value: disk.writeErrors },
   ];
-  const showReadings = disk && !disk.counterAccessDenied && readings?.some(({ value }) => value !== null);
+  const showReadings = readings?.some(({ value }) => value != null);
+  const history=disk?.history??[];
+  const temperatures=history.flatMap(p=>p.temperature==null?[]:[p.temperature]);
+  const wear=disk?.wear;
 
   async function refresh(refreshVolumes = false) {
     if (pending.current) return;
@@ -123,13 +137,39 @@ export function DiskHealthDialog({ volume, drives, benchmarkBlocked, onRefreshDr
         onClick={() => void refresh(true)}><RefreshCw size={16} aria-hidden="true" /></button>}
     </div>
     {error && <p className="health-message" role="status">{error}</p>}
-    {drive && <DiskBenchmarkPanel key={drive.path} drive={drive.path} blocked={benchmarkBlocked || loading}
-      onRunningChange={setTesting} blockReason={loading ? "Обновляю данные о накопителях." : undefined} />}
-    {showReadings && <details className="disk-counters" key={`counters:${drive.path}`}>
-      <summary>Показатели Windows <ChevronDown size={16} aria-hidden="true" /></summary>
-      <dl className="hardware-readings">
-        {readings?.map((reading) => reading.value !== null && <Reading key={reading.label} {...reading} />)}
-      </dl>
-    </details>}
+    <div className="segmented health-tabs" aria-label="Диагностика">
+      {(["speed","smart","history"] as const).map((id,i)=><button key={id} disabled={testing}
+        onClick={()=>setPage(id)} aria-pressed={page===id}>{["Тест скорости","SMART","История состояния"][i]}</button>)}
+    </div>
+    <div hidden={page!=="speed"}>
+      {drive && <DiskBenchmarkPanel key={drive.path} drive={drive.path} drives={choices.map(d=>d.path)}
+        blocked={benchmarkBlocked || loading} onRunningChange={setTesting}
+        blockReason={loading ? "Обновляю данные о накопителях." : undefined} />}
+    </div>
+    {page==="smart" && <section className="sensor-panel">
+      {wear!=null && <div className="wear-meter"><b>Износ по данным накопителя</b><strong>{wear}%</strong>
+        <progress value={wear} max={100} aria-label="Износ"/>
+      </div>}
+      {showReadings ? <dl className="hardware-readings">
+        {readings?.map(reading=>reading.value!=null && <Reading key={reading.label} {...reading}/>)}
+      </dl> : <p>{loading?"Запрашиваю показатели…":"Windows не передала показатели SMART для этого накопителя."}</p>}
+      <p>Показаны только доступные счётчики Windows. Процент износа не определяет дату отказа диска.</p>
+    </section>}
+    {page==="history" && <section className="sensor-panel">
+      <p>{disk?.historyError?"Не удалось привязать запись к накопителю или сохранить историю.":"До 120 последних показаний. Замер выполняется при открытии и обновлении окна."}</p>
+      {temperatures.length>1 && <div className="temperature-line">
+        <b>Температура · {Math.min(...temperatures)}…{Math.max(...temperatures)} °C</b>
+        <Trace values={temperatures.map(n=>n-Math.min(...temperatures)+2)}/>
+      </div>}
+      {!!history.length && <div className="sensor-history"><table>
+        <thead><tr><th>Дата и время</th><th>Температура</th><th>Износ</th><th>Статус</th></tr></thead>
+        <tbody>{[...history].reverse().map(point=><tr key={point.stamp}>
+          <td>{new Date(point.stamp).toLocaleString("ru-RU")}</td>
+          <td>{point.temperature==null?"—":point.temperature+" °C"}</td>
+          <td>{point.wear==null?"—":point.wear+"%"}</td>
+          <td>{statuses[point.status]}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    </section>}
   </dialog>;
 }

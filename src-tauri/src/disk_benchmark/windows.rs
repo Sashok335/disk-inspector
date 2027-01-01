@@ -1,4 +1,4 @@
-use super::{Benchmark, Phase, Progress};
+use super::{Benchmark, Options, Phase, Progress};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, Write},
@@ -18,10 +18,9 @@ use windows_sys::Win32::{
 };
 
 const MIB: usize = 1024 * 1024;
-const TEST_BYTES: usize = 512 * MIB;
+
 const BLOCK_BYTES: usize = 4 * MIB;
 const UPDATE_BYTES: usize = 16 * MIB;
-const MIN_FREE_BYTES: u64 = (TEST_BYTES + 256 * MIB) as u64;
 
 fn drive_root(path: &str) -> Result<PathBuf, String> {
     match path.as_bytes() {
@@ -75,14 +74,17 @@ fn directory_volume(path: &Path) -> io::Result<String> {
     volume_id(&file)
 }
 
-fn create_test_file(directory: &Path, volume: &str) -> Result<File, String> {
+fn create_test_file(directory: &Path, volume: &str, mib: usize) -> Result<File, String> {
     if directory_volume(directory).as_deref().ok() != Some(volume) {
         return Err("Выбери доступную папку на том же разделе.".into());
     }
     let free = crate::platform::free_space(directory)
         .ok_or("Не удалось узнать свободное место в папке теста.")?;
-    if free < MIN_FREE_BYTES {
-        return Err("Для теста нужно не меньше 768 МиБ свободного места.".into());
+    if free < ((mib + 256) * MIB) as u64 {
+        return Err(format!(
+            "Для теста нужно не меньше {} МиБ свободного места.",
+            mib + 256
+        ));
     }
 
     let nonce = SystemTime::now()
@@ -155,59 +157,71 @@ fn transfer(
     file: &mut File,
     block: &mut [u8],
     phase: Phase,
+    options: Options,
+    pass: usize,
     cancelled: &AtomicBool,
     progress: &mut impl FnMut(Progress) -> bool,
-) -> io::Result<Option<f64>> {
-    let mut io_time = Duration::ZERO;
-    let mut completed = 0;
-    while completed < TEST_BYTES {
+) -> io::Result<Option<Duration>> {
+    let bytes = options.size_mib * MIB;
+    let count = bytes / block.len();
+    let writing = matches!(phase, Phase::Writing);
+    let order = options.random.then(|| {
+        super::offsets(
+            count,
+            0x597c_7214_e155_cb83 ^ (pass * 2 + writing as usize) as u64,
+        )
+    });
+    let mut time = Duration::ZERO;
+    let mut last_time = time;
+    let mut last = 0;
+    file.rewind()?;
+    for index in 0..count {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        if completed % UPDATE_BYTES == 0
-            && !progress(Progress {
-                phase: Some(phase),
-                completed_bytes: completed as u64,
-                total_bytes: TEST_BYTES as u64,
-            })
-        {
-            return Ok(None);
-        }
-
-        if matches!(phase, Phase::Writing) {
-            // Distinguish each 4 KiB page without generating random data in the timed I/O.
-            for (page, data) in block.chunks_exact_mut(4096).enumerate() {
-                let position = (completed + page * 4096) as u64;
-                data[..8].copy_from_slice(&position.to_le_bytes());
+        let position = order.as_ref().map_or(index, |v| v[index]) * block.len();
+        if writing {
+            for (page, chunk) in block.chunks_exact_mut(4096).enumerate() {
+                let mark = (position + page * 4096 + pass * bytes) as u64;
+                chunk[..8].copy_from_slice(&mark.to_le_bytes());
             }
         }
-        let started = Instant::now();
-        let transferred = match phase {
-            Phase::Writing => file.write(block)?,
-            Phase::Reading => file.read(block)?,
+        let start = Instant::now();
+        if options.random {
+            file.seek(io::SeekFrom::Start(position as u64))?;
+        }
+        let actual = if writing {
+            file.write(block)?
+        } else {
+            file.read(block)?
         };
-        io_time += started.elapsed();
-        if transferred != block.len() {
+        if actual != block.len() {
             return Err(io::Error::other("Устройство вернуло неполный блок данных."));
         }
-        completed += transferred;
+        if writing && index + 1 == count {
+            file.sync_all()?;
+        }
+        time += start.elapsed();
+        let done = (index + 1) * block.len();
+        if done == bytes
+            || time - last_time >= Duration::from_millis(100)
+            || (!options.random && done - last >= UPDATE_BYTES)
+        {
+            let speed = (done - last) as f64 / (time - last_time).as_secs_f64().max(1e-9) / 1e6;
+            if !progress(Progress {
+                phase: Some(phase),
+                pass,
+                speed,
+                completed_bytes: ((2 * (pass - 1) + (!writing) as usize) * bytes + done) as u64,
+                total_bytes: (2 * bytes * options.passes) as u64,
+            }) {
+                return Ok(None);
+            }
+            last_time = time;
+            last = done;
+        }
     }
-    if matches!(phase, Phase::Writing) {
-        let started = Instant::now();
-        file.sync_all()?;
-        io_time += started.elapsed();
-    }
-    if cancelled.load(Ordering::Relaxed)
-        || !progress(Progress {
-            phase: Some(phase),
-            completed_bytes: TEST_BYTES as u64,
-            total_bytes: TEST_BYTES as u64,
-        })
-    {
-        return Ok(None);
-    }
-    let seconds = io_time.max(Duration::from_nanos(1)).as_secs_f64();
-    Ok(Some(TEST_BYTES as f64 / seconds / 1_000_000.0))
+    Ok(Some(time))
 }
 
 pub fn volume_key(drive: &str) -> Result<String, String> {
@@ -219,6 +233,7 @@ pub fn run(
     drive: &str,
     folder: Option<&Path>,
     app_data: &Path,
+    options: Options,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(Progress) -> bool,
 ) -> Result<Option<(String, Benchmark)>, String> {
@@ -233,7 +248,7 @@ pub fn run(
     }
 
     let mut file = if let Some(folder) = folder {
-        create_test_file(folder, &volume)?
+        create_test_file(folder, &volume, options.size_mib)?
     } else {
         // A system drive often permits writes to the user profile but not to its root.
         let mut outcome = Err("Выбери папку на этом разделе для теста.".to_owned());
@@ -241,7 +256,7 @@ pub fn run(
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
             }
-            outcome = create_test_file(candidate, &volume);
+            outcome = create_test_file(candidate, &volume, options.size_mib);
             if outcome.is_ok() {
                 break;
             }
@@ -258,27 +273,55 @@ pub fn run(
     let block = &mut buffer[offset..offset + BLOCK_BYTES];
     fill_block(block);
 
-    let Some(write_mb_per_second) =
-        transfer(&mut file, block, Phase::Writing, cancelled, &mut progress)
-            .map_err(|error| format!("Не удалось измерить запись. {error}"))?
-    else {
-        return Ok(None);
+    let bytes = options.size_mib * MIB;
+    let mut times = [Duration::ZERO; 2];
+    if options.random {
+        if aligned > 4096 {
+            return Err("Накопитель не поддерживает выравнивание 4 КиБ.".into());
+        }
+        // Allocate and initialize the working set outside the timed random pass.
+        for n in 0..bytes / BLOCK_BYTES {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            block[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            file.write_all(block).map_err(|e| e.to_string())?;
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
+    let block = if options.random {
+        &mut block[..4096]
+    } else {
+        block
     };
-    file.rewind()
-        .map_err(|error| format!("Не удалось начать чтение. {error}"))?;
-    let Some(read_mb_per_second) =
-        transfer(&mut file, block, Phase::Reading, cancelled, &mut progress)
-            .map_err(|error| format!("Не удалось измерить чтение. {error}"))?
-    else {
-        return Ok(None);
-    };
-
+    for pass in 1..=options.passes {
+        for (i, phase) in [Phase::Writing, Phase::Reading].into_iter().enumerate() {
+            let Some(elapsed) = transfer(
+                &mut file,
+                block,
+                phase,
+                options,
+                pass,
+                cancelled,
+                &mut progress,
+            )
+            .map_err(|e| format!("Ошибка теста накопителя. {e}"))?
+            else {
+                return Ok(None);
+            };
+            times[i] += elapsed;
+        }
+    }
+    let rate =
+        |elapsed: Duration| (bytes * options.passes) as f64 / elapsed.as_secs_f64().max(1e-9) / 1e6;
     Ok(Some((
         volume,
         Benchmark {
-            bytes: TEST_BYTES as u64,
-            write_mb_per_second,
-            read_mb_per_second,
+            bytes: bytes as u64,
+            random: options.random,
+            passes: options.passes,
+            write_mb_per_second: rate(times[0]),
+            read_mb_per_second: rate(times[1]),
         },
     )))
 }

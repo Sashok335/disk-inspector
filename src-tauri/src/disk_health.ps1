@@ -36,6 +36,7 @@ $result = @(foreach ($disk in $disks) {
     }
 
     [pscustomobject]@{
+        identifier = if ($disk.UniqueId) { [string]$disk.UniqueId } elseif ($disk.SerialNumber) { [string]$disk.SerialNumber } else { $null }
         number = $disk.Number
         model = if ($disk.Model) { $disk.Model.Trim() } else { $disk.FriendlyName }
         bus = [string]$disk.BusType
@@ -45,6 +46,12 @@ $result = @(foreach ($disk in $disks) {
         counterAccessDenied = $accessDenied
         temperature = $counters.Temperature
         wear = $counters.Wear
+        maxTemperature = $counters.TemperatureMax
+        correctedReads = $counters.ReadErrorsCorrected
+        correctedWrites = $counters.WriteErrorsCorrected
+        maxReadLatency = $counters.ReadLatencyMax
+        maxWriteLatency = $counters.WriteLatencyMax
+        cycles = $counters.StartStopCycleCount
         powerOnHours = $counters.PowerOnHours
         readErrors = $counters.ReadErrorsUncorrected
         writeErrors = $counters.WriteErrorsUncorrected

@@ -20,3 +20,31 @@
 .builtins code { display: block; margin-top: 6px; font-size: 12px; }
 .builtins summary { cursor: pointer; }
 .journal-actions .search { width: min(100%, 300px); }
+
+.disk-health-dialog[open] { width: min(736px,94vw); }
+.health-tabs { margin: 4px 0 14px; }
+.health-tabs button { flex: 1; min-height: 34px; }
+.test-options { display:grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; margin:14px 0 0; padding:0; border:0; }
+.test-options label,.compare-speed label { display:grid; gap:5px; font-size:12px; color:var(--secondary); min-width:0; }
+.test-options select,.compare-speed select { display:block; min-width:0; width:100%; padding:8px; background:var(--surface); color:var(--text); border:1px solid var(--line-strong); border-radius:var(--radius); }
+.test-graphs { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px; }
+.test-graphs > div,.temperature-line { padding:12px; min-width:0; color:var(--accent); background:var(--surface); border-radius:var(--radius); border:1px solid var(--line); }
+.test-graphs [data-phase=reading] { color:var(--decrease); }
+.test-graphs svg,.temperature-line svg { display:block; width:100%; height:58px; margin-top:6px; }
+.test-graphs strong { display:block; font-size:26px; letter-spacing:-.03em; font-variant-numeric:tabular-nums; }
+.test-graphs span,.test-graphs small { font-size:12px; color:var(--secondary); font-weight:550; }
+.sensor-panel, .compare-speed { border-top:1px solid var(--line); margin-top:12px; padding:14px 0 0; }
+.sensor-panel p,.compare-speed p { margin:4px 0 10px; font-size:12px; color:var(--secondary); }
+.sensor-history { max-height:218px; overflow:auto; scrollbar-width:thin; margin-top:12px; }
+.sensor-history :is(th,td) { text-align:left; height:auto; padding:9px; font-size:12px; white-space:normal; }
+.sensor-history th { position:sticky; top:0; background:var(--sidebar); }
+.wear-meter { display:grid; grid-template-columns:1fr auto; gap:6px; }
+.wear-meter strong { color:var(--accent); }
+.wear-meter progress { grid-column:1/-1; width:100%; height:10px; accent-color:var(--accent); }
+.compare-speed label { display:flex; align-items:center; gap:14px; }
+.compare-speed select { width:auto; }
+.compare-speed h4 { font-size:12px; margin:10px 0; }
+.compare-drive { display:grid; grid-template-columns:32px 1fr 78px; align-items:center; font:12px var(--mono); margin-top:6px; }
+.compare-drive i { height:6px; border-radius:4px; background:var(--accent); }
+.compare-drive:nth-child(3) i { background:#7b9fde; }
+.compare-drive b { text-align:right; }

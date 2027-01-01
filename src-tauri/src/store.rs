@@ -110,6 +110,14 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
     schema.execute_batch("CREATE TABLE IF NOT EXISTS usage_samples (
         root TEXT NOT NULL, stamp INTEGER NOT NULL, bytes INTEGER NOT NULL, used INTEGER,
         PRIMARY KEY(root,stamp));")?;
+    for (column, default) in [("random_io",0),("passes",1)]{
+        if !schema.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('disk_benchmarks') WHERE name=?1)",[column],|row|row.get::<_,bool>(0))?{
+            schema.execute_batch(&format!("ALTER TABLE disk_benchmarks ADD COLUMN {column} INTEGER NOT NULL DEFAULT {default}"))?;
+        }
+    }
+    schema.execute_batch("CREATE TABLE IF NOT EXISTS drive_health (
+        device TEXT NOT NULL, stamp INTEGER NOT NULL, status TEXT NOT NULL, temperature INTEGER, wear INTEGER,
+        PRIMARY KEY(device,stamp))")?;
     schema.commit()
 }
 

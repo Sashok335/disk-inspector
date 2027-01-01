@@ -66,8 +66,9 @@ async fn list_drives() -> Result<Vec<Drive>, String> {
 }
 
 #[tauri::command]
-async fn disk_health() -> Result<Vec<disk_health::DiskHealth>, String> {
-    background(disk_health::read).await
+async fn disk_health(engine:State<'_,Engine>) -> Result<Vec<disk_health::DiskHealth>, String> {
+    let path=engine.database.clone();
+    background(move||disk_health::snapshot(&path)).await
 }
 
 #[tauri::command]
@@ -75,8 +76,10 @@ async fn run_disk_benchmark(
     engine: State<'_, Engine>,
     drive: String,
     folder: Option<String>,
+    options: Option<disk_benchmark::Options>,
     progress: Channel<disk_benchmark::Progress>,
 ) -> Result<Option<disk_benchmark::BenchmarkRun>, String> {
+    let options=options.unwrap_or_default().validate()?;
     let cancelled = Arc::new(AtomicBool::new(false));
     {
         let mut current = engine.current.lock().map_err(|error| error.to_string())?;
@@ -93,7 +96,7 @@ async fn run_disk_benchmark(
     let database = engine.database.clone();
     let result = background(move || {
         let app_data = database.parent().ok_or("Не найдена папка данных Disk Inspector.")?;
-        let result = disk_benchmark::run(&drive, folder.as_deref().map(Path::new), app_data, &cancelled,
+        let result = disk_benchmark::run(&drive, folder.as_deref().map(Path::new), app_data, options, &cancelled,
             |update| progress.send(update).is_ok());
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);

@@ -2,8 +2,9 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
 export type Drive = { path: string; label: string; total: number | null; free: number | null };
-export type BenchmarkProgress = { phase: "writing" | "reading" | null; completedBytes: number; totalBytes: number };
-export type Benchmark = { bytes: number; writeMbPerSecond: number; readMbPerSecond: number };
+export type TestSettings = { random:boolean; passes:number; sizeMib:number };
+export type BenchmarkProgress = { pass:number; speed:number; phase: "writing" | "reading" | null; completedBytes: number; totalBytes: number };
+export type Benchmark = { random:boolean; passes:number; bytes: number; writeMbPerSecond: number; readMbPerSecond: number };
 export type BenchmarkRun = Benchmark & { historySaved: boolean };
 export type BenchmarkRecord = Benchmark & { id: number; measuredAt: number };
 export type UpdateStatus = { current: string; latest: string; available: boolean; downloadAvailable: boolean; ready: boolean };
@@ -22,6 +23,10 @@ export type DiskHealth = {
   powerOnHours: number | null;
   readErrors: number | null;
   writeErrors: number | null;
+  history?: {stamp:number;status:DiskHealth["status"];temperature:number|null;wear:number|null}[];
+  historyError?: boolean;
+  maxTemperature?:number|null; correctedReads?:number|null; correctedWrites?:number|null;
+  maxReadLatency?:number|null; maxWriteLatency?:number|null; cycles?:number|null;
 };
 export type ScanIssue = { reason: string; total: number; paths: string[] };
 export type Progress = {
@@ -118,8 +123,8 @@ export function driveLabel(path: string) {
 export const api = {
   drives: () => invoke<Drive[]>("list_drives"),
   diskHealth: () => invoke<DiskHealth[]>("disk_health"),
-  benchmark: (drive: string, folder: string | null, onProgress: (progress: BenchmarkProgress) => void) =>
-    invoke<BenchmarkRun | null>("run_disk_benchmark", { drive, folder, progress: new Channel(onProgress) }),
+  benchmark: (drive: string, folder: string | null, options:TestSettings, onProgress: (progress: BenchmarkProgress) => void) =>
+    invoke<BenchmarkRun | null>("run_disk_benchmark", { drive, folder, options, progress: new Channel(onProgress) }),
   benchmarkHistory: (drive: string) => invoke<BenchmarkRecord[]>("disk_benchmark_history", { drive }),
   updateStatus: () => invoke<UpdateStatus>("check_for_updates"),
   downloadUpdate: (onProgress: (progress: UpdateProgress) => void) =>

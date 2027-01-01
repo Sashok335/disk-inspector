@@ -4,7 +4,7 @@ use std::{fs::Metadata, path::Path};
 #[cfg(windows)]
 mod ntfs;
 #[cfg(windows)]
-pub use ntfs::{read_directory as read_ntfs_directory, volume as ntfs_volume, Directory as NtfsDirectory, NativeEntry};
+pub use ntfs::{root_id, read_directory as read_ntfs_directory, volume as ntfs_volume, Directory as NtfsDirectory, NativeEntry};
 #[cfg(windows)]
 pub mod usn;
 

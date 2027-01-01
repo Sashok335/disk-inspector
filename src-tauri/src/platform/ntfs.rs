@@ -38,6 +38,16 @@ pub(super) fn open_directory(path: &Path) -> Option<File> {
         .open(path).ok()
 }
 
+// Works on removable FAT/exFAT volumes as well as NTFS.
+pub fn root_id(path: &Path) -> Option<(u32, u32, u32)> {
+    let file = open_directory(path)?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+}
+
 pub fn volume(path: &Path) -> Option<u32> {
     let directory = open_directory(path)?;
     let mut serial = 0;

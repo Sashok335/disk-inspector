@@ -230,6 +230,16 @@ mod tests {
 
     #[test]
     fn compares_releases_by_version_precedence() {
+        let mut stable = release("v2.0.0");
+        stable.assets.push(ReleaseFile {
+            name: "Disk-Inspector-2.0.0-Windows-x64.exe".into(),
+            size: 1024,
+            digest: Some(format!("sha256:{}", "ab".repeat(32))),
+        });
+        let (update, asset) = status("1.5.0", stable).unwrap();
+        assert!(update.available);
+        assert_eq!(asset.unwrap().renamed_exe("Disk-Inspector-1.5.0-Windows-x64.exe"),
+            Some("Disk-Inspector-2.0.0-Windows-x64.exe"));
         assert!(status("1.2.0", release("v1.10.0")).unwrap().0.available);
         assert!(status("1.2.0-rc.1", release("v1.2.0")).unwrap().0.available);
         assert!(

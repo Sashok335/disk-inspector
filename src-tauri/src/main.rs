@@ -862,9 +862,9 @@ async fn transfer_settings(app:tauri::AppHandle,data:Option<String>)->Result<Opt
 }
 
 #[tauri::command]
-async fn history_profile(app:tauri::AppHandle,engine:State<'_,Engine>,action:String)->Result<profiles::Profile,String>{
+async fn history_profile(app:tauri::AppHandle,engine:State<'_,Engine>,action:String,paths:Option<Vec<String>>)->Result<profiles::Profile,String>{
     let db=engine.database.clone();
-    background(move||profiles::profile(app,&db,&action)).await
+    background(move||profiles::profile(app,&db,&action,paths.unwrap_or_default())).await
 }
 
 #[tauri::command]

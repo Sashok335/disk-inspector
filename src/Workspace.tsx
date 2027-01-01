@@ -9,6 +9,9 @@ export function Overview({ drives, history, loading, refresh, open, show, health
   scan: (paths:string[])=>void; pick: ()=>void; children: ReactNode;
 }) {
   const [picked, setPicked] = useState<string[]>([]);
+  useEffect(() => {
+    setPicked(previous => previous.filter(path => drives.some(d => d.path === path)));
+  }, [drives]);
   const selected = drives.length < 2 ? [] : picked.filter(path=>drives.some(d=>d.path===path));
   const measured = drives.filter(d=>d.total && d.free!==null);
   const total = measured.reduce((n,d)=>n+d.total!,0);
@@ -20,7 +23,7 @@ export function Overview({ drives, history, loading, refresh, open, show, health
     </div>
     {children}
     <section className="panel capacity-summary" aria-label="Общая ёмкость">
-      <div className="capacity-gauge">
+      <div className="capacity-gauge" aria-label="Доля занятого места">
         <svg viewBox="0 0 124 124" aria-hidden="true">
           <circle cx="62" cy="62" r="52" stroke="var(--line)"/>
           <circle cx="62" cy="62" r="52" stroke={percent >= 90 ? "var(--danger)" : "var(--accent)"}
@@ -34,14 +37,17 @@ export function Overview({ drives, history, loading, refresh, open, show, health
       <div className="capacity-values"><span>Занято</span><strong>{total ? size(total-free) : "—"}</strong></div>
       <div className="capacity-values"><span>Свободно</span><strong>{total ? size(free) : "—"}</strong></div>
     </section>
+    {!history.length && !loading && drives.length>0 && <p className="first-scan">
+      {drives.length>1 ? "Отметь нужные диски или выбери папку." : "Начни со всего диска или выбери папку."} Сканирование покажет, что занимает место, и ничего не удалит.
+    </p>}
     <div className="volume-toolbar"><h2>Диски и тома</h2>
-      {desktop && <button className="icon-button" disabled={loading} onClick={refresh} aria-label="Обновить диски"><RefreshCw size={16}/></button>}
+      {desktop && <button className="icon-button" disabled={loading} onClick={refresh} aria-label="Обновить диски" title="Обновить список и свободное место"><RefreshCw className={loading ? "refresh-active" : ""} size={16}/></button>}
       {drives.length>0 && <button className="button primary" disabled={loading}
         onClick={()=>scan(selected.length ? selected : drives.map(d=>d.path))}><ScanLine size={16}/>
         {selected.length ? "Сканировать выбранные ("+selected.length+")" : drives.length===1 ? "Сканировать диск" : "Сканировать все"}
       </button>}
     </div>
-    <div className="panel volumes">
+    <div className="panel volumes" aria-busy={loading}>
       {!drives.length && <p className="quiet">{loading ? "Получаю список…" : "Диски не найдены. Можно выбрать папку вручную."}</p>}
       {drives.map(d=>{
         const used = d.total && d.free!==null ? Math.min(100,Math.max(0,100-100*d.free/d.total)) : null;
@@ -57,7 +63,7 @@ export function Overview({ drives, history, loading, refresh, open, show, health
             <i><i style={{width:used+"%",background:used>=90?"var(--danger)":"var(--accent)"}}/></i>
           </>}</div>
           <div className="volume-actions">
-            {health && /^[A-Z]:/i.test(d.path) && <button className="icon-button" aria-label={"Состояние диска "+d.path} title="Состояние и тест скорости" onClick={()=>health(d)}><Activity size={17}/></button>}
+            {health && /^[A-Z]:/i.test(d.path) && <button className="button secondary health-link" aria-label={"Состояние диска "+d.path} title="Состояние и тест скорости" onClick={()=>health(d)}><Activity size={17}/><span>Состояние</span></button>}
             <button className="button secondary" onClick={()=>open(d)}>{prior ? "Отчёт" : "Открыть"}<ChevronRight size={14}/></button>
           </div>
         </div>;
@@ -67,7 +73,7 @@ export function Overview({ drives, history, loading, refresh, open, show, health
       <div className="panel recent-reports">{history.slice(0,4).map(report=>
         <button key={report.id} onClick={()=>show(report)}><Clock3 size={16}/><strong title={reportSource(report)}>{reportSource(report)}</strong>
           <span>{scanDate(report.createdAt)}</span><b>{size(report.bytes)}</b><ChevronRight size={16}/></button>)}</div></>
-    : <p className="quiet">Перетащи сюда папки или отметь диски. Сканирование пройдёт по очереди.</p>}
+    : null}
   </main>;
 }
 

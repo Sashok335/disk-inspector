@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Download, FolderInput, Upload } from "lucide-react";
 
-type Profile = { available:boolean;active:boolean;next:boolean;imported:boolean;scans:number;
+type Profile = { stable:boolean;available:boolean;active:boolean;next:boolean;imported:boolean;scans:number;
   settings:string|null;folders:string[];warning:string|null };
 type Backup = { format:"disk-inspector-settings-v1"; preferences:Record<string,string>; folders:string[] };
-const profile=(action:string)=>invoke<Profile>("history_profile",{action});
+const profile=(action:string,paths?:string[])=>invoke<Profile>("history_profile",{action,paths});
 const prefix="disk-inspector.";
 const keys=["theme","effects","chart","scan-load","scan-usn","check-updates-on-start","favorite-paths",
   "large-map","accent","exclusions","folded","cleanup-profile"];
@@ -29,7 +29,7 @@ function validate(data:Backup){
   return data;
 }
 
-export function ProfileSettings({folders,disabled}:{folders:string[];disabled:boolean}){
+export function ProfileSettings({folders,disabled,refresh}:{folders:string[];disabled:boolean;refresh:()=>void}){
   const [state,setState]=useState<Profile>();
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
@@ -66,9 +66,10 @@ export function ProfileSettings({folders,disabled}:{folders:string[];disabled:bo
     const before=read();
     try{
       for(const [key,value] of Object.entries(preview.data.preferences))localStorage.setItem(prefix+key,value);
-      await invoke("merge_protection",{paths:preview.data.folders});
-      if(preview.legacy && !state?.imported)setState(await profile("copy"));
+      if(preview.legacy && !state?.imported) setState(await profile("copy",preview.data.folders));
+      else await invoke("merge_protection",{paths:preview.data.folders});
       setRestart(true);
+      refresh();
     }catch(e){
       for(const key of Object.keys(preview.data.preferences)){
         if(before[key]==null)localStorage.removeItem(prefix+key);
@@ -82,15 +83,15 @@ export function ProfileSettings({folders,disabled}:{folders:string[];disabled:bo
     <p>В JSON сохраняются оформление, параметры сканирования, избранное, профиль очистки и пути защищённых папок. Храни файл в надёжном месте.</p>
     <div><button className="button secondary" disabled={locked} onClick={()=>void run(save)}><Download size={15}/>Сохранить JSON</button>
       <button className="button secondary" disabled={locked} onClick={()=>void run(()=>inspect(false))}><Upload size={15}/>Загрузить JSON</button></div>
-    <h3>История сканов 1.5.0</h3>
-    <p>{state?.imported ? (state.active?"Открыта отдельная копия истории 1.5.0.":"Открыта исходная история беты.") :
+    {state && !state.stable && <><h3>История сканов 1.5.0</h3>
+    <p>{state?.imported ? (state.active?"Открыта отдельная копия истории 1.5.0.":"Открыта исходная история 2.0.") :
       "Закрой версию 1.5.0 перед переносом. История будет скопирована отдельно. Исходные отчёты обеих версий сохранятся."}</p>
     <div>{state?.available && <button className="button secondary" disabled={locked} onClick={()=>void run(()=>inspect(true))}>
       <FolderInput size={16}/>{state.imported?"Настройки из 1.5.0":"Перенести из 1.5.0"}</button>}
       {state && !state.imported && !state.available && <span className="quiet">Стандартный профиль 1.5.0 не найден.</span>}
       {state?.imported && <button className="button secondary" disabled={locked} onClick={()=>void run(async()=>{
         setState(await profile(state.next?"original":"imported"));
-      })}>{state.next?"Выбрать историю беты":"Выбрать копию 1.5.0"}</button>}</div>
+      })}>{state.next?"Выбрать историю 2.0":"Выбрать копию 1.5.0"}</button>}</div></>}
     {busy && <p role="status">Работаю с профилем…</p>}
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
@@ -99,7 +100,7 @@ export function ProfileSettings({folders,disabled}:{folders:string[];disabled:bo
       <h2>Применить настройки?</h2>
       {preview?.legacy && !state?.imported && <p>Отчётов для копирования · {preview.legacy.scans}. Для копии потребуется дополнительное место на диске.</p>}
       <p>Заменяемых параметров · {Object.keys(preview?.data.preferences??{}).length}. Папок для добавления в защиту · {preview?.data.folders.length}.</p>
-      <p>Существующая защита сохранится. Изменения вступят в силу при следующем запуске.</p>
+      <p>Существующая защита сохранится. Новые папки будут защищены сразу. Остальные настройки применятся после перезапуска.</p>
       {preview?.legacy?.warning && <p>{preview.legacy.warning}</p>}
       <div className="dialog-actions"><button autoFocus className="button secondary" onClick={()=>dialog.current?.close()}>Отмена</button>
         <button className="button primary" disabled={locked} onClick={()=>{dialog.current?.close();void run(apply);}}>Применить</button></div>

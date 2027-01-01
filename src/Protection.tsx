@@ -45,7 +45,11 @@ export function useProtection() {
     finally { request.current = false; setBusy(false); }
   }
 
-  return { folders, fixed, busy, error, change, matches: (path: string) => protectedBy(path, folders) ?? protectedBy(path,fixed) };
+  function refresh() {
+    void api.protected().then(setFolders).catch(reason => setError(String(reason)));
+  }
+
+  return { folders, fixed, busy, error, change, refresh, matches: (path: string) => protectedBy(path, folders) ?? protectedBy(path,fixed) };
 }
 
 export function ProtectionSettings({ protection, disabled }: { protection: ReturnType<typeof useProtection>; disabled: boolean }) {

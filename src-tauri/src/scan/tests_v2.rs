@@ -28,6 +28,26 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn missing_root_does_not_replace_complete_report() {
+    let fixture = Fixture::new("disconnected");
+    let root = fixture.tree();
+    let db = fixture.db();
+    fs::write(root.join("last.txt"), b"last").unwrap();
+    let prior = run(&db, &root, &Control::new(false), false, |_| {}).unwrap().unwrap();
+    let removed = fixture.0.join("disconnected");
+    let result = run(&db, &root, &Control::new(false), false, |_| {
+        if root.exists() {
+            fs::rename(&root, &removed).unwrap();
+        }
+    });
+    assert!(result.is_err());
+    let saved = store::history(&db).unwrap();
+    assert_eq!((saved.len(), saved[0].id, saved[0].files), (1, prior.id, 1));
+    fs::rename(&removed, &root).unwrap();
+    assert!(run(&db, &root, &Control::new(false), false, |_| {}).unwrap().unwrap().reused);
+}
+
+#[test]
 fn compact_link_ids_preserve_volume_and_all_file_bits() {
     let mut ids = super::SeenLinks::default();
     let wide = (1_u128 << 70) + 99;

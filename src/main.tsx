@@ -95,6 +95,20 @@ function IconButton({ label, children, onClick, disabled, shortcut }: {
     title={label} aria-label={label} aria-keyshortcuts={shortcut}>{children}</button>;
 }
 
+const interruptedKey = "disk-inspector.unfinished-scans";
+function interruptedScans(): string[] {
+  try {
+    const paths: unknown = JSON.parse(localStorage.getItem(interruptedKey) ?? "[]");
+    return Array.isArray(paths) ? paths.filter((p): p is string => typeof p === "string" && !!p.trim()) : [];
+  } catch { return []; }
+}
+function rememberScans(paths: string[]) {
+  try {
+    if (paths.length) localStorage.setItem(interruptedKey, JSON.stringify(paths));
+    else localStorage.removeItem(interruptedKey);
+  } catch { /* Storage restrictions should not prevent a scan. */ }
+}
+
 function App() {
   const appearance = useAppearance();
   const updates = useUpdates();
@@ -162,6 +176,19 @@ function App() {
   const [tab, setTab] = useState<Tab>(desktop ? "overview" : "disk");
   const currentTab = useRef<Tab>(tab);
   const [pendingScans, setPendingScans] = useState<string[]>([]);
+  const [interrupted, setInterrupted] = useState(() => desktop ? interruptedScans() : []);
+  const tracking = useRef(false);
+  useEffect(() => {
+    if (!desktop) return;
+    if (scanningPath || pendingScans.length) {
+      tracking.current = true;
+      rememberScans(scanningPath ? [scanningPath, ...pendingScans] : pendingScans);
+      setInterrupted(prev => prev.length ? [] : prev);
+    } else if (tracking.current) {
+      rememberScans([]);
+      tracking.current = false;
+    }
+  }, [scanningPath, pendingScans]);
   const [scanErrors, setScanErrors] = useState<string[]>([]);
   const [exclusions, setExclusions] = useState(savedExclusions);
   const [commands, setCommands] = useState(false);
@@ -441,6 +468,17 @@ function App() {
     return driveRequest.current;
   }
 
+  useEffect(() => {
+    if (!desktop) return;
+    let timer: number | undefined;
+    function focused() {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void refreshDrives(false), 350);
+    }
+    window.addEventListener("focus", focused);
+    return () => { window.removeEventListener("focus", focused); window.clearTimeout(timer); };
+  }, []);
+
   async function refreshDrives(reportError = true) {
     if (!desktop) return;
     try { await loadDrives(); }
@@ -498,6 +536,7 @@ function App() {
       }
     } catch (error) {
       restoreOnAbort();
+      void refreshDrives(false);
       if (queued) setScanErrors(errors=>[...errors,path+" · "+message(error)]);
       else setNotice({ text: message(error), error: true });
     } finally {
@@ -567,6 +606,8 @@ function App() {
     try {
       const deleted = await api.clearHistory();
       setHistory([]);
+      setInterrupted([]);
+      rememberScans([]);
       setLastRun(null);
       setBackgroundScanId(null);
       setReportBack(null);
@@ -949,9 +990,9 @@ function App() {
             aria-haspopup={updateReady ? "dialog" : undefined} disabled={updateReady && updateBlocked}
             onClick={() => updateReady ? updates.showPrompt() : navigate("settings")}><ArrowDownToLine size={15} aria-hidden="true" />
             {updates.release?.available ? `Обновление ${updates.release.latest}` : "Обновление не установилось"}</button>}
-          {tab !== "settings" && <><span className={showingDemo ? "state-pill demo" : "state-pill"}>
-            <i aria-hidden="true" />{showingDemo ? "Демо-данные" : "2.0 · Бета 1"}
-          </span>
+          {tab !== "settings" && <>{showingDemo && <span className="state-pill demo">
+            <i aria-hidden="true" />Демо-данные
+          </span>}
           {tab === "apps" ? (
             application.measuring ? (
               <button type="button" className="button primary" onClick={() => void application.stopMeasurement()} disabled={application.stopping}>
@@ -1076,6 +1117,16 @@ function App() {
             open={drive=>{navigate("disk");chooseDrive(drive);}} show={report=>{navigate("disk");showScan(report);}}
             refresh={()=>void refreshDrives()} health={isWindows ? setHealthVolume : undefined} scan={enqueue} pick={()=>void chooseFolder()}>
             {noticePanel}{scanJobs}
+            {!!interrupted.length && <section className="scan-recovery panel" role="status">
+              <div><strong>Сканирование прервалось</strong>
+                <p>Готовые отчёты сохранены. Незавершённые пути можно проверить заново.</p>
+                <details><summary>Пути · {interrupted.length}</summary>
+                  {interrupted.map(path => <code key={path}>{path}</code>)}</details>
+              </div>
+              <button className="button secondary" onClick={()=>{rememberScans([]);setInterrupted([]);}}>Закрыть</button>
+              <button className="button primary" disabled={loadingStorage || busy || clearingHistory}
+                onClick={()=>enqueue(interrupted)}><RefreshCw size={15}/>Начать заново</button>
+            </section>}
           </Overview>
         ) : tab === "settings" ? (
           <Appearance {...appearance} updatesPanel={desktop && <UpdatesPanel state={updates} blocked={updateBlocked} queued={queue.files.length} />}>
@@ -1089,7 +1140,7 @@ function App() {
                 onClick={() => historyDialog.current?.showModal()}><Trash2 size={15} aria-hidden="true" />
                 {clearingHistory ? "Очищаю…" : "Очистить историю"}</button>
             </section>}
-            {desktop && <ProfileSettings folders={protection.folders} disabled={updateBlocked || protection.busy || !!protection.error || !!queue.files.length}/> }
+            {desktop && <ProfileSettings refresh={protection.refresh} folders={protection.folders} disabled={updateBlocked || protection.busy || !!protection.error || !!queue.files.length}/> }
             <ProtectionSettings protection={protection} disabled={queue.busy} />
           </Appearance>
         ) : tab === "games" ? (
@@ -1133,7 +1184,7 @@ function App() {
           {!activeReport ? <>
             <section className="panel storage-start">
               {driveList}
-              {desktop && !session && !loadingStorage && <p className="start-tip">Выбери диск или перетащи сюда папку. У тестовой версии отдельный профиль. Перед очисткой проверь защищённые папки в настройках.</p>}
+              {desktop && !session && !loadingStorage && <p className="start-tip">Выбери диск или перетащи сюда папку. Сканирование покажет размеры папок и файлов. Удаление выполняется отдельно.</p>}
               {!session && <div className="start-actions">
                 {!loadingStorage && targetPath && !capacity && <span className="start-target" title={targetPath}>{targetPath}</span>}
                 <div>{scanActions}</div>

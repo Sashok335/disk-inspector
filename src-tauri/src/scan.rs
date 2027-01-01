@@ -214,6 +214,8 @@ fn walk(
         return Err("Для сканирования выбери диск или папку. Отдельный файл можно найти через поиск в отчёте.".into());
     }
     #[cfg(windows)]
+    let original_id = platform::root_id(&root);
+    #[cfg(windows)]
     let volume = platform::ntfs_volume(&root);
     #[cfg(not(windows))]
     let volume = None;
@@ -264,7 +266,7 @@ fn walk(
     };
     let mut snapshot = Writer::new(&transaction, previous.as_ref(), existing, &root_text, &source_text, created_at);
     let input = TreeInput {
-        root,
+        root: root.clone(),
         root_metadata,
         volume,
         children,
@@ -313,6 +315,14 @@ fn walk(
     }
     if !control.saving() {
         return Ok(Walk::Finished(None));
+    }
+    // A disconnected or replaced root must not replace the last complete report.
+    #[cfg(windows)]
+    let replaced = original_id.is_some() && platform::root_id(&root) != original_id;
+    #[cfg(not(windows))]
+    let replaced = false;
+    if replaced || source.canonicalize().ok().as_ref() != Some(&root) || !root.is_dir() {
+        return Err("Диск отключён или папка изменилась. Подключи диск и повтори сканирование. Предыдущий отчёт сохранён.".into());
     }
     progress.elapsed_ms = control.elapsed_ms(started);
     progress.saving = true;

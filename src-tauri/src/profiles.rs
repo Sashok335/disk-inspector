@@ -79,6 +79,7 @@ fn readonly(path: &Path) -> Result<Connection, String> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
+    stable: bool,
     available: bool,
     imported: bool,
     active: bool,
@@ -201,13 +202,36 @@ fn legacy_settings(app: &tauri::AppHandle, source: &Path, dir: &Path) -> Result<
     result
 }
 
-pub fn profile(app: tauri::AppHandle, db: &Path, action: &str) -> Result<Profile, String> {
+// Publish the copy before the final (transactional) protection merge. On failure
+// remove only the files created by this import, leaving both old profiles intact.
+fn import(dir: &Path, source: &Path, paths: Vec<String>) -> Result<(), String> {
+    let flag = dir.join(FLAG);
+    if flag.try_exists().map_err(err)? {
+        return Err("Проверь выбранную историю перед повторным переносом.".into());
+    }
+    snapshot(dir, source)?;
+    let result = fs::File::create_new(&flag).map_err(err).and_then(|file| {
+        drop(file);
+        let merged = cleanup_state::merge(&dir.join("cleanup.sqlite3"), paths);
+        if merged.is_err() {
+            fs::remove_file(&flag).map_err(err)?;
+        }
+        merged
+    });
+    if result.is_err() {
+        fs::remove_file(dir.join(ARCHIVE)).map_err(err)?;
+    }
+    result
+}
+
+pub fn profile(app: tauri::AppHandle, db: &Path, action: &str, paths: Vec<String>) -> Result<Profile, String> {
     let dir = db.parent().ok_or("Профиль недоступен.")?;
     let source = dir.with_file_name("local.diskinspector.desktop");
-    if source == dir {
+    let stable = source == dir;
+    if stable && action != "status" {
         return Err("Выбери отдельную папку тестового профиля.".into());
     }
-    let available = source.join("index.sqlite3").is_file();
+    let available = !stable && source.join("index.sqlite3").is_file();
     let mut warning = None;
     let mut settings = None;
     let mut folders = Vec::new();
@@ -226,10 +250,7 @@ pub fn profile(app: tauri::AppHandle, db: &Path, action: &str) -> Result<Profile
                 Err(e) => warning = Some(e),
             }
         }
-        "copy" if available => {
-            snapshot(dir, &source)?;
-            fs::write(dir.join(FLAG), b"1").map_err(err)?;
-        }
+        "copy" if available => import(dir, &source, paths)?,
         "imported" if dir.join(ARCHIVE).is_file() => {
             fs::write(dir.join(FLAG), b"1").map_err(err)?
         }
@@ -242,6 +263,7 @@ pub fn profile(app: tauri::AppHandle, db: &Path, action: &str) -> Result<Profile
         _ => return Err("Профиль не найден. Закрой 1.5.0 и проверь расположение данных.".into()),
     }
     Ok(Profile {
+        stable,
         available,
         imported: dir.join(ARCHIVE).is_file(),
         active: db == dir.join(ARCHIVE),
@@ -256,6 +278,25 @@ pub fn profile(app: tauri::AppHandle, db: &Path, action: &str) -> Result<Profile
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_import_rolls_back_protection_and_allows_retry() {
+        let dir = std::env::temp_dir().join(format!("di-profile-retry-{}", std::process::id()));
+        let src = dir.join("stable");
+        fs::create_dir_all(&src).unwrap();
+        store::initialize(&database(&src)).unwrap();
+        let cleanup = dir.join("cleanup.sqlite3");
+        cleanup_state::initialize(&cleanup).unwrap();
+        let prior = dir.join("prior").to_string_lossy().to_string();
+        let new = dir.join("new").to_string_lossy().to_string();
+        cleanup_state::merge(&cleanup, vec![prior.clone()]).unwrap();
+        assert!(import(&dir, &src, vec![new.clone(), "relative".into()]).is_err());
+        assert!(!dir.join(FLAG).exists() && !dir.join(ARCHIVE).exists());
+        assert_eq!(cleanup_state::protected(&store::connect(&cleanup).unwrap()).unwrap(), vec![prior]);
+        import(&dir, &src, vec![new]).unwrap();
+        assert_eq!(database(&dir), dir.join(ARCHIVE));
+        assert_eq!(cleanup_state::protected(&store::connect(&cleanup).unwrap()).unwrap().len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn imports_snapshot_without_overwriting_either_history() {
         let dir = std::env::temp_dir().join(format!("di-profiles-{}", std::process::id()));

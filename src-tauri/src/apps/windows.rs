@@ -58,7 +58,7 @@ fn key(path: &Path) -> String {
         .to_lowercase()
 }
 
-fn local_path(path: &Path) -> bool {
+pub(super) fn local_path(path: &Path) -> bool {
     path.is_absolute()
         && matches!(path.components().next(), Some(Component::Prefix(prefix))
             if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
@@ -161,6 +161,15 @@ pub(super) fn known_locations(title: &str) -> Vec<Location> {
             ("ProgramFiles(x86)", "Steam", "install"),
             ("LOCALAPPDATA", "Steam", "data"),
         ],
+        "brave" | "brave browser" => &[("LOCALAPPDATA", r"BraveSoftware\Brave-Browser\User Data", "data")],
+        "opera stable" => &[("APPDATA",r"Opera Software\Opera Stable","data"),("LOCALAPPDATA",r"Opera Software\Opera Stable","cache")],
+        "obs studio" => &[("APPDATA", "obs-studio", "data")],
+        "slack" => &[("APPDATA", "Slack", "data")],
+        "vlc media player" => &[("APPDATA", "vlc", "data")],
+        "jetbrains toolbox" => &[("LOCALAPPDATA", r"JetBrains\Toolbox", "data")],
+        "gog galaxy" => &[("LOCALAPPDATA", r"GOG.com\Galaxy", "data")],
+        "prism launcher" => &[("APPDATA", "PrismLauncher", "data")],
+        "battle.net" => &[("APPDATA", "Battle.net", "data"),("LOCALAPPDATA","Battle.net","cache")],
         "telegram desktop" => &[("APPDATA", "Telegram Desktop", "data")],
         "docker desktop" => &[
             ("LOCALAPPDATA", "Docker", "data"),
@@ -328,6 +337,7 @@ fn desktop_apps() -> Vec<InstalledApp> {
             )) {
                 continue;
             }
+            let icon_text = expand(&text("DisplayIcon"));
             let no_remove = key_handle.get_value::<u32, _>("NoRemove").unwrap_or(0) != 0;
             let removal = (!no_remove)
                 .then(|| desktop_removal(&key_handle, &subkey))
@@ -342,7 +352,6 @@ fn desktop_apps() -> Vec<InstalledApp> {
                 locations.push(item);
             } else if let Some(Removal::Desktop { executable, .. }) = &removal {
                 // Use the executable fallback only if the icon and the uninstaller agree.
-                let icon_text = expand(&text("DisplayIcon"));
                 let icon = icon_text
                     .rsplit_once(',')
                     .filter(|(_, suffix)| suffix.trim().parse::<i32>().is_ok())
@@ -387,6 +396,7 @@ fn desktop_apps() -> Vec<InstalledApp> {
                 publisher: text("Publisher"),
                 version,
                 source: "desktop",
+                icon: icon_text,
                 reported_bytes,
                 locations,
                 action: if no_remove {
@@ -422,14 +432,15 @@ try {
     Get-StartApps | ForEach-Object {
         if ($_.AppID -like '*!*') {
             $family = ($_.AppID -split '!', 2)[0]
-            if (-not $labels.ContainsKey($family)) { $labels[$family] = $_.Name }
+            if (-not $labels.ContainsKey($family)) { $labels[$family] = $_ }
         }
     }
 } catch { }
 $apps = @(Get-AppxPackage -PackageTypeFilter Main | ForEach-Object {
     [pscustomobject]@{
+        appId = [string]$labels[$_.PackageFamilyName].AppID
         fullName = $_.PackageFullName; family = $_.PackageFamilyName
-        name = $(if ($labels[$_.PackageFamilyName]) { $labels[$_.PackageFamilyName] } else { $_.Name })
+        name = $(if ($labels[$_.PackageFamilyName]) { $labels[$_.PackageFamilyName].Name } else { $_.Name })
         publisher = ([string]$_.Publisher -replace '^CN=','' -split ', O=|, C=')[0]
         version = [string]$_.Version; location = [string]$_.InstallLocation
         protected = ([bool]$_.NonRemovable -or [string]$_.SignatureKind -eq 'System')
@@ -441,6 +452,7 @@ ConvertTo-Json -InputObject $apps -Compress
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Package {
+    app_id: String,
     full_name: String,
     family: String,
     name: String,
@@ -450,7 +462,7 @@ struct Package {
     protected: bool,
 }
 
-fn package_identifier(value: &str) -> bool {
+pub(super) fn package_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 255
         && value
@@ -494,6 +506,7 @@ fn packaged_apps() -> Result<Vec<InstalledApp>, String> {
             publisher: package.publisher,
             version: package.version,
             source: "store",
+            icon: package.app_id,
             reported_bytes: None,
             locations,
             action: if package.protected {

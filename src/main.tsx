@@ -45,6 +45,7 @@ import "@fontsource-variable/manrope";
 import { Commands, Exclusions, Overview, RankedMap, ScanQueue, savedExclusions } from "./Workspace";
 import "./styles.css";
 import "./workspace.css";
+import "./library.css";
 
 const initialLimit = 120;
 const pageLimit = 600;
@@ -1086,8 +1087,8 @@ function App() {
             <ProtectionSettings protection={protection} disabled={queue.busy} />
           </Appearance>
         ) : tab === "games" ? (
-          <GameLibrary drives={drives} onPart={(game,entry)=>{
-            const report=knownReports.find(r=>r.id===game.report?.scanId);
+          <GameLibrary drives={drives} onPart={(scanId,entry)=>{
+            const report=knownReports.find(r=>r.id===scanId);
             if (report) {showScan(report,undefined,false,{id:entry.id}); navigate("disk");}
             else {navigate("disk");setNotice({text:"Обнови отчёт по игре."});}
           }} onInspect={inspectGame} scanBusy={finding || busy || loadingStorage} revision={history[0]?.id} />
@@ -1099,7 +1100,7 @@ function App() {
         ) : tab === "journal" ? (
           <CleanupJournal onBack={() => navigate("cleanup")} onCompare={() => navigate("comparison")} demoEntries={demoJournal} revision={queue.busy} />
         ) : tab === "apps" ? (
-          <Applications state={application} selectedId={appId} onSelect={setAppId} notice={noticePanel}
+          <Applications onRescan={rescan} scanBusy={busy || finding || loadingStorage} state={application} selectedId={appId} onSelect={setAppId} notice={noticePanel}
             onInspect={(app, index) => void inspectApp(app, index)}
             onReveal={(app, index) => void revealApp(app, index)} onSettings={() => void openWindowsSettings()}
             revealLabel={isWindows ? "Показать в Проводнике" : "Открыть папку"} />

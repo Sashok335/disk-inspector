@@ -1,0 +1,47 @@
+.app-glyph img { width: 86%; height: 86%; object-fit: contain; }
+.app-glyph:has(img) { background: transparent; border-color: transparent; }
+.app-card[open] { width: min(600px, 92vw); max-height: 89dvh; overflow-wrap: anywhere; }
+.app-card .dialog-header { align-items: center; gap: 14px; }
+.app-card .dialog-header > div { flex: 1; }
+.app-card .dialog-header p { color: var(--muted); margin-top: 3px; }
+.app-card .app-inspector-size { margin: 18px 0 0; padding-block: 18px; }
+.app-card .app-inspector-size strong { font-size: 30px; letter-spacing: -.04em; }
+.app-card .locations { padding: 0; }
+.app-card h3 { margin: 24px 0 10px; font-size: 14px; }
+.app-usage { display: flex; gap: 3px; height: 7px; border-radius: 5px; overflow: hidden; }
+.app-card [data-role] { --part-color: var(--accent); }
+.app-card [data-role=data] { --part-color: #699de4; }
+.app-card [data-role=cache] { --part-color: #60b79d; }
+.app-usage i { background: var(--part-color); }
+.app-card .location { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 16px; padding-block: 14px; }
+.app-card .location-title { grid-column: 1 / -1; }
+.app-card .location-title svg { color: var(--part-color); }
+.app-card .location-title strong { font-weight: 700; font-size: 14px; }
+.app-card .location-title small { color: var(--text); font-weight: 600; }
+.app-card .location p { margin: 0; font-size: 12px; }
+.app-card .location .location-evidence { color: var(--muted); }
+.app-card .location-actions { grid-area: 2 / 2 / 4; margin: 0; gap: 10px; }
+.app-card footer { display: flex; align-items: center; gap: 20px; justify-content: space-between; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.app-card footer button { flex-shrink: 0; }
+.remaining-review { padding: 0 16px 12px; margin-bottom: 16px; font-size: 13px; overflow-wrap: anywhere; }
+.remaining-review .panel-heading { padding-inline: 0; }
+.remaining-review p { color: var(--muted); }
+.remaining-folder, .shader-list > button { display: flex; align-items: center; gap: 14px; border-top: 1px solid var(--line); padding-block: 14px; margin-top: 10px; }
+.remaining-folder > div, .shader-list > button span { min-width: 0; flex: 1; }
+.remaining-folder code, .shader-list code { display: block; color: var(--muted); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; margin-top: 4px; }
+.library-tabs { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; gap: 8px; }
+.library-tabs .segmented { flex-wrap: wrap; }
+.library-tabs .segmented button { padding: 8px 14px; }
+.library-tabs b { font-weight: 600; margin-left: 6px; font-variant-numeric: tabular-nums; opacity: .8; }
+.library-guide, .shader-list p { color: var(--secondary); font-size: 13px; margin: 0 0 16px; }
+.shader-list { padding: 4px 20px 10px; }
+.shader-list .panel-heading { padding-inline: 0; }
+.shader-list > button { background: transparent; width: 100%; color: var(--text); text-align: left; margin: 0; }
+.shader-list > button svg, .shader-list > button:hover strong { color: var(--accent); }
+.shader-list > button b { font: 13px var(--mono); }
+.move-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.move-game p { overflow-wrap: anywhere; }
+@media (max-width: 1000px) {
+  .library-tabs .segmented button { padding: 6px 8px; }
+  .library-tabs b { margin-left: 3px; }
+}

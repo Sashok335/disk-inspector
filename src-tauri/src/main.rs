@@ -44,6 +44,7 @@ struct Engine {
     current: Mutex<Option<DiskOperation>>,
     searches: Mutex<HashMap<String, Arc<AtomicBool>>>,
     catalog: Mutex<apps::Catalog>,
+    removed_app: Mutex<Option<apps::InstalledApp>>,
     games: Mutex<Vec<games::Game>>,
     measuring: Mutex<Option<Arc<AtomicBool>>>,
     uninstalling: AtomicBool,
@@ -280,11 +281,11 @@ async fn cleanup_journal(engine: State<'_, Engine>, before: Option<i64>) -> Resu
 }
 
 #[tauri::command]
-async fn game_library(engine: State<'_, Engine>) -> Result<Vec<games::Game>, String> {
+async fn game_library(engine: State<'_, Engine>) -> Result<games::Library, String> {
     let database = engine.database.clone();
-    let games = background(move || games::discover(&database)).await?;
-    *engine.games.lock().map_err(|error| error.to_string())? = games.clone();
-    Ok(games)
+    let library = background(move || games::discover(&database)).await?;
+    *engine.games.lock().map_err(|error| error.to_string())? = library.games.clone();
+    Ok(library)
 }
 
 #[tauri::command]
@@ -565,6 +566,27 @@ async fn installed_apps(engine: State<'_, Engine>) -> Result<apps::Catalog, Stri
 }
 
 #[tauri::command]
+async fn app_icon(engine: State<'_, Engine>, app_id:String) -> Result<tauri::ipc::Response,String> {
+    let app=engine.catalog.lock().map_err(|e|e.to_string())?.apps.iter()
+        .find(|app|app.id==app_id).cloned().ok_or("Обнови список приложений.")?;
+    background(move || {
+        #[cfg(windows)]
+        let image=apps::icons::read(&app).unwrap_or_default();
+        #[cfg(not(windows))]
+        let image={let _=app; Vec::<u8>::new()};
+        Ok(tauri::ipc::Response::new(image))
+    }).await
+}
+
+#[tauri::command]
+async fn remaining_folders(engine: State<'_, Engine>, app_id:String) -> Result<apps::Remaining,String> {
+    let app=engine.removed_app.lock().map_err(|e|e.to_string())?.as_ref()
+        .filter(|app|app.id==app_id).cloned().ok_or("Нет сведений о последнем удалении.")?;
+    let catalog=engine.catalog.lock().map_err(|e|e.to_string())?.clone();
+    background(move || apps::remaining(&app,&catalog)).await
+}
+
+#[tauri::command]
 async fn measure_apps(
     engine: State<'_, Engine>,
     app_id: Option<String>,
@@ -616,20 +638,21 @@ async fn uninstall_app(
     engine: State<'_, Engine>,
     app_id: String,
 ) -> Result<apps::RemovalResult, String> {
-    if !engine
+    let before = engine
         .catalog
         .lock()
         .map_err(|error| error.to_string())?
         .apps
         .iter()
-        .any(|app| app.id == app_id && app.action == "uninstall")
-    {
-        return Err("Удаление этого приложения через программу недоступно.".into());
-    }
+        .find(|app| app.id == app_id && app.action == "uninstall").cloned()
+        .ok_or("Удаление этого приложения через программу недоступно.")?;
     if engine.uninstalling.swap(true, Ordering::AcqRel) {
         return Err("Сначала заверши уже запущенное удаление.".into());
     }
     let result = background(move || apps::uninstall(&app_id)).await;
+    if matches!(&result, Ok(r) if matches!(r.status, "removed" | "pending")) {
+        *engine.removed_app.lock().unwrap_or_else(|e|e.into_inner())=Some(before);
+    }
     engine.uninstalling.store(false, Ordering::Release);
     result
 }
@@ -902,6 +925,7 @@ fn main() {
                 updater: Arc::new(updates::Updater::new(directory.join("updates"))),
                 current: Mutex::new(None),
                 searches: Mutex::new(HashMap::new()),
+                removed_app: Mutex::new(None),
                 catalog: Mutex::new(apps::Catalog::default()),
                 games: Mutex::new(Vec::new()),
                 measuring: Mutex::new(None),
@@ -966,6 +990,8 @@ fn main() {
             unstage_cleanup,
             recycle_cleanup,
             installed_apps,
+            app_icon,
+            remaining_folders,
             measure_apps,
             cancel_measurement,
             uninstall_app,

@@ -17,7 +17,13 @@ pub struct Game {
     pub report: Option<IndexedFolder>,
 }
 
-pub fn discover(database: &Path) -> Result<Vec<Game>, String> {
+#[derive(Serialize,Default)]
+pub struct Library {
+    pub games: Vec<Game>,
+    pub caches: Vec<index::ShaderCache>,
+}
+
+pub fn discover(database: &Path) -> Result<Library, String> {
     #[cfg(windows)]
     {
         use crate::store;
@@ -33,14 +39,14 @@ pub fn discover(database: &Path) -> Result<Vec<Game>, String> {
                 if game.report.is_some() { break; }
             }
         }
-        index::extend(&db,&mut games).map_err(|e|e.to_string())?;
+        let caches=index::extend(&db,&mut games).map_err(|e|e.to_string())?;
         games.sort_by_cached_key(|game| (game.name.to_lowercase(), game.id.clone()));
-        Ok(games)
+        Ok(Library { games,caches })
     }
     #[cfg(not(windows))]
     {
         let _ = database;
-        Ok(Vec::new())
+        Ok(Library::default())
     }
 }
 

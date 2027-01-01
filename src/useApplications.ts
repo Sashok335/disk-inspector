@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   appApi, demoApps, demoMeasurements,
-  type AppSize, type Catalog, type InstalledApp, type MeasureUpdate,
+  type Remaining, type AppSize, type Catalog, type InstalledApp, type MeasureUpdate,
 } from "./applications-data";
 import { desktop } from "./data";
 
@@ -33,6 +33,7 @@ export function useApplications(notify: (notice: Notice) => void, storageReady: 
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<MeasureUpdate | null>(null);
   const [uninstalling, setUninstalling] = useState<string | null>(null);
+  const [review, setReview] = useState<{ app: InstalledApp; result?: Remaining; error?: string } | null>(null);
   const loadingRef = useRef(false);
   const loaded = useRef(false);
   const knownApps = useRef<Catalog>(catalog);
@@ -52,8 +53,10 @@ export function useApplications(notify: (notice: Notice) => void, storageReady: 
         const measure = previous[app.id];
         return measure?.signature === appSignature(app) ? [[app.id, measure]] : [];
       })));
+      return true;
     } catch (error) {
       notify({ text: String(error), error: true });
+      return false;
     } finally {
       loadingRef.current = false;
       setLoading(false);
@@ -119,6 +122,17 @@ export function useApplications(notify: (notice: Notice) => void, storageReady: 
     }
   }
 
+  async function checkRemaining(app: InstalledApp) {
+    setReview({ app });
+    try {
+      if (!await refresh()) throw new Error("Список приложений не обновлён. Повтори проверку позже.");
+      const result = await appApi.remaining(app.id);
+      setReview(current => current?.app === app ? { app, result } : current);
+    } catch (error) {
+      setReview(current => current?.app === app ? { app, error: String(error) } : current);
+    }
+  }
+
   async function uninstall(app: InstalledApp) {
     if (!desktop) {
       notify({ text: "Это демонстрация. Деинсталлятор запускается на Windows." });
@@ -131,7 +145,8 @@ export function useApplications(notify: (notice: Notice) => void, storageReady: 
     try {
       const result = await appApi.uninstall(app.id);
       notify({ text: result.message });
-      await refresh();
+      if (result.status === "removed" || result.status === "pending") await checkRemaining(app);
+      else await refresh();
     } catch (error) {
       notify({ text: String(error), error: true });
     } finally {
@@ -141,7 +156,7 @@ export function useApplications(notify: (notice: Notice) => void, storageReady: 
   }
 
   return { catalog, measurements, loading, measuring, stopping, progress, uninstalling,
-    refresh, measure, stopMeasurement, uninstall };
+    review, checkRemaining, dismissReview: () => setReview(null), refresh, measure, stopMeasurement, uninstall };
 }
 
 export type ApplicationState = ReturnType<typeof useApplications>;

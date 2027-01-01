@@ -28,6 +28,14 @@ const KNOWN: &[KnownGame] = &[
         folders: &["World of Warcraft"], executables: &[r"_retail_\Wow.exe", r"_classic_\WowClassic.exe", r"_classic_era_\WowClassic.exe"] },
     KnownGame { id: "overwatch", title: "Overwatch", source: "battle-net",
         folders: &["Overwatch"], executables: &[r"_retail_\Overwatch.exe", "Overwatch.exe"] },
+    KnownGame { id: "hearthstone", title: "Hearthstone", source: "battle-net",
+        folders: &["Hearthstone"], executables: &["Hearthstone.exe"] },
+    KnownGame { id: "starcraft-2", title: "StarCraft II", source: "battle-net",
+        folders: &["StarCraft II"], executables: &["StarCraft II.exe"] },
+    KnownGame { id: "diablo-3", title: "Diablo III", source: "battle-net",
+        folders: &["Diablo III"], executables: &["Diablo III.exe", r"x64\Diablo III64.exe"] },
+    KnownGame { id: "wuwa", title: "Wuthering Waves", source: "kuro",
+        folders: &["Wuthering Waves", "Wuthering Waves Game", r"Wuthering Waves\Wuthering Waves Game"], executables: &["Wuthering Waves.exe"] },
     KnownGame { id: "diablo-4", title: "Diablo IV", source: "battle-net",
         folders: &["Diablo IV"], executables: &["Diablo IV.exe"] },
 ];
@@ -85,7 +93,7 @@ fn game_roots() -> HashSet<PathBuf> {
     {
         roots.insert(root.clone());
         for path in [r"Games", r"HoYoPlay", r"HoYoPlay\games", r"HoYoPlay\resources\games",
-            r"HoYo Games", r"Riot Games", r"Battle.net\Games"] { roots.insert(root.join(path)); }
+            r"HoYo Games", r"Riot Games", r"Battle.net\Games", r"KuroGames", r"KRLauncher\games"] { roots.insert(root.join(path)); }
     }
     if let Some(program_data) = environment("ProgramData") {
         let riot = program_data.join("Riot Games");

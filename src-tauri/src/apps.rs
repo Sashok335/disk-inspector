@@ -8,6 +8,8 @@ use std::{
 };
 
 #[cfg(windows)]
+pub mod icons;
+#[cfg(windows)]
 mod windows;
 
 #[derive(Clone, Debug, Serialize)]
@@ -33,6 +35,9 @@ pub struct InstalledApp {
     #[cfg(windows)]
     #[serde(skip)]
     removal: Option<windows::Removal>,
+    #[cfg(windows)]
+    #[serde(skip)]
+    icon: String,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -303,6 +308,60 @@ pub fn path_for(apps: &[InstalledApp], app_id: &str, location: usize) -> Result<
         .ok_or_else(|| "Папка приложения больше не найдена. Обнови список.".into())
 }
 
+#[derive(Serialize)]
+pub struct Remaining {
+    pub folders: Vec<Location>,
+    pub skipped: usize,
+}
+
+pub fn remaining(app: &InstalledApp, catalog: &Catalog) -> Result<Remaining, String> {
+    if catalog.warning.is_some() {
+        return Err("Не удалось проверить все программы. Обнови список и попробуй снова.".into());
+    }
+    if catalog.apps.iter().any(|a| a.id == app.id) {
+        return Err(
+            "Windows всё ещё показывает эту программу. Повтори проверку после завершения удаления."
+                .into(),
+        );
+    }
+    let claims: Vec<_> = catalog
+        .apps
+        .iter()
+        .flat_map(|a| &a.locations)
+        .map(|loc| PathBuf::from(key(&loc.path)))
+        .collect();
+    let mut result = Remaining {
+        folders: Vec::new(),
+        skipped: 0,
+    };
+    for loc in &app.locations {
+        let path = Path::new(&loc.path);
+        let normalized = PathBuf::from(key(&loc.path));
+        if loc.shared
+            || claims
+                .iter()
+                .any(|other| other.starts_with(&normalized) || normalized.starts_with(other))
+        {
+            result.skipped += 1;
+            continue;
+        }
+        let canonical = match path.canonicalize() {
+            Ok(p) if key(&platform::display_path(&p)) == key(&loc.path) => p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => {
+                result.skipped += 1;
+                continue;
+            }
+        };
+        match fs::read_dir(canonical).and_then(|mut items| items.next().transpose()) {
+            Ok(Some(_)) => result.folders.push(loc.clone()),
+            Ok(None) => {}
+            Err(_) => result.skipped += 1,
+        }
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,9 +383,35 @@ mod tests {
             }],
             #[cfg(windows)]
             removal: None,
+            #[cfg(windows)]
+            icon: String::new(),
         }
     }
 
+    #[test]
+    fn after_removal_checks_nonempty_private_folders_only() {
+        let dir = std::env::temp_dir().join(format!("di-remaining-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let mut old = app("removed", &dir);
+        let mut catalog = Catalog::default();
+        assert!(remaining(&old, &catalog).unwrap().folders.is_empty());
+        fs::write(dir.join("save.dat"), [1]).unwrap();
+        assert_eq!(remaining(&old, &catalog).unwrap().folders.len(), 1);
+        old.locations[0].shared = true;
+        assert_eq!(remaining(&old, &catalog).unwrap().skipped, 1);
+        old.locations[0].shared = false;
+        catalog.apps.push(app("other", &dir.join("child")));
+        assert!(remaining(&old, &catalog).unwrap().folders.is_empty());
+        catalog.apps.push(old.clone());
+        assert!(remaining(&old, &catalog).is_err());
+        assert!(dir.join("save.dat").is_file());
+        fs::remove_dir_all(dir).unwrap();
+        assert!(remaining(&old, &Catalog::default())
+            .unwrap()
+            .folders
+            .is_empty());
+    }
     #[test]
     fn growth_excludes_nested_installations_and_shared_roots() {
         let root = std::env::temp_dir().join(format!("di-app-growth-{}", std::process::id()));
@@ -335,8 +420,18 @@ mod tests {
         let child = parent.join("child");
         fs::create_dir_all(&child).unwrap();
         crate::store::initialize(&db).unwrap();
-        let scan = || crate::scan::run(&db, &parent, &crate::scan::Control::new(false), false, |_| {})
-            .unwrap().unwrap().id;
+        let scan = || {
+            crate::scan::run(
+                &db,
+                &parent,
+                &crate::scan::Control::new(false),
+                false,
+                |_| {},
+            )
+            .unwrap()
+            .unwrap()
+            .id
+        };
         fs::write(child.join("data"), vec![1; 8192]).unwrap();
         let old = scan();
         fs::write(child.join("data"), vec![2; 32768]).unwrap();
@@ -349,12 +444,15 @@ mod tests {
             warning: None,
         };
         let connection = crate::store::connect(&db).unwrap();
-        let (growth, previous) = crate::analytics::growth(&connection,id,&catalog).unwrap();
+        let (growth, previous) = crate::analytics::growth(&connection, id, &catalog).unwrap();
         assert_eq!(previous, Some(old));
         assert_eq!(growth.len(), 1);
-        assert_eq!(growth[0].name,"inner");
+        assert_eq!(growth[0].name, "inner");
         catalog.apps[1].locations[0].shared = true;
-        assert!(crate::analytics::growth(&connection,id,&catalog).unwrap().0.is_empty());
+        assert!(crate::analytics::growth(&connection, id, &catalog)
+            .unwrap()
+            .0
+            .is_empty());
         drop(connection);
         fs::remove_dir_all(root).unwrap();
     }
@@ -395,7 +493,11 @@ pub fn unclaimed_profiles(catalog: &Catalog) -> Vec<(String, String)> {
             ("Docker Desktop", "docker"),
             ("Epic Games Launcher", "epic games"),
         ] {
-            if catalog.apps.iter().any(|app| app.name.to_lowercase().contains(alias)) {
+            if catalog
+                .apps
+                .iter()
+                .any(|app| app.name.to_lowercase().contains(alias))
+            {
                 continue;
             }
             for location in windows::known_locations(title) {

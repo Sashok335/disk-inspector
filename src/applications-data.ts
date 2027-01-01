@@ -20,10 +20,13 @@ export type Catalog = { apps: InstalledApp[]; warning: string | null };
 export type LocationSize = { path: string; bytes: number | null; partial: boolean };
 export type AppSize = { id: string; bytes: number | null; partial: boolean; locations: LocationSize[]; measuredAt?: number; signature?: string };
 export type MeasureUpdate = { current: string; completed: number; total: number; result: AppSize | null };
+export type Remaining = { folders: AppLocation[]; skipped: number };
 export type Removal = { status: "removed" | "pending" | "restart" | "cancelled"; message: string };
 export type Owner = { app: InstalledApp; location: AppLocation; key: string };
 
 export const appApi = {
+  icon: (appId: string) => invoke<ArrayBuffer>("app_icon", { appId }),
+  remaining: (appId: string) => invoke<Remaining>("remaining_folders", { appId }),
   catalog: () => invoke<Catalog>("installed_apps"),
   measure: (appId: string | null, update: (progress: MeasureUpdate) => void) =>
     invoke<AppSize[]>("measure_apps", { appId, progress: new Channel<MeasureUpdate>(update) }),

@@ -78,9 +78,10 @@ export type BatchItem = { token: string; recycled: boolean; locked: boolean; err
 export type SearchHit = { scanId: number; entry: Entry };
 export type Sample = { stamp: number; bytes: number; used: number | null };
 export type Project = { entry: Entry; kind: string };
+export type ShaderCache = SearchHit & { kind: string };
 export type LibraryGame = {
   id: string; name: string; path: string;
-  launcher: "steam" | "epic" | "minecraft" | "hoyo" | "riot" | "battle-net" | "gog" | "ea" | "xbox" | "rockstar" | "ubisoft";
+  launcher: "steam" | "epic" | "minecraft" | "hoyo" | "riot" | "battle-net" | "gog" | "ea" | "xbox" | "rockstar" | "ubisoft" | "kuro";
   reportedBytes: number | null;
   report: { scanId: number; folderId: number; bytes: number; estimated: boolean } | null;
 };
@@ -152,7 +153,7 @@ export const api = {
   text: (scanId: number, entryId: number) => invoke<{ text: string; truncated: boolean }>("preview_text", { scanId, entryId }),
   parts: (id: string) => invoke<Project[]>("game_details", { id }),
   storage: (id: string) => invoke<void>("game_storage", { id }),
-  games: () => invoke<LibraryGame[]>("game_library"),
+  games: () => invoke<{games: LibraryGame[]; caches: ShaderCache[]}>("game_library"),
   openGame: (id: string, launcher: boolean) => invoke<void>("open_library_game", { id, launcher }),
   categories: (scanId: number) => invoke<CategoryTotal[]>("scan_categories", { scanId }),
   folder: (scanId: number, folderId: number, search: string, category: string | null, limit: number) =>
@@ -255,6 +256,15 @@ const cache = sample(8, root, "Временные файлы", 6.1, "cache");
 const videos = sample(30, users, "Видео", 34.8, "video");
 const installedGames = sample(20, games, "Установленные игры", 109.9, "steam");
 const exampleGame = sample(22, installedGames, "Baldur’s Gate 3", 92.4, "steam");
+const extraGame = sample(23, installedGames, "Stardew Valley", 17.5, "steam");
+const appData = sample(32, users, "AppData", 14.7, "app-data");
+const local = sample(85, appData, "Local", 9.2, "app-data");
+const gpu = sample(86, local, "NVIDIA", 2.8, "cache");
+const dx = sample(87, gpu, "DXCache", 2.8, "cache");
+const directX = sample(88, local, "D3DSCache", .35, "cache");
+export const demoCaches: ShaderCache[] = [
+  { scanId: 0, entry: dx, kind: "NVIDIA" }, { scanId: 0, entry: directX, kind: "DirectX" },
+];
 const sampleEntries = [
   root, games, users, windows, programs, dev, archive, cache,
   installedGames,
@@ -262,7 +272,10 @@ const sampleEntries = [
   sample(21, games, "shadercache", 2.5, "cache"),
   videos,
   sample(31, users, "Документы", 24.7, "documents"),
-  sample(32, users, "AppData", 14.7, "app-data"),
+  appData, local, gpu, dx, directX, extraGame,
+  sample(89, extraGame, "Mods", 14.2, "steam"),
+  sample(90, exampleGame, "DLC", 5.3, "steam"),
+  sample(91, exampleGame, "Textures", 9.5, "steam"),
   sample(33, videos, "demo-export.mp4", 2.4, "video", false),
   sample(40, windows, "Системные компоненты", 38.2, "windows"),
   sample(41, windows, "Обновления", 13.6, "windows"),
@@ -333,9 +346,11 @@ export function demoSearch(search: string, limit: number): SearchHit[] {
 }
 
 export const demoLibrary: LibraryGame[] = [
-  { id: "steam-demo", name: exampleGame.name, launcher: "steam", path: exampleGame.path, reportedBytes: exampleGame.bytes,
+  { id: "index:demo", name: extraGame.name, launcher: "steam", path: extraGame.path, reportedBytes: null,
+    report: { scanId: 0, folderId: extraGame.id, bytes: extraGame.bytes, estimated: false } },
+  { id: "steam:demo", name: exampleGame.name, launcher: "steam", path: exampleGame.path, reportedBytes: exampleGame.bytes,
     report: { scanId: 0, folderId: exampleGame.id, bytes: exampleGame.bytes, estimated: false } },
-  { id: "epic-demo", name: "Fortnite", launcher: "epic", path: "D:\\Epic Games\\Fortnite", reportedBytes: 71.2 * gib, report: null },
+  { id: "epic:demo", name: "Fortnite", launcher: "epic", path: "D:\\Epic Games\\Fortnite", reportedBytes: 71.2 * gib, report: null },
 ];
 
 function demoEarlier(entry: Entry): Entry | null {

@@ -75,28 +75,28 @@ export function useCleanupQueue(notify: (notice: Notice) => void, onRecycled: (f
     });
   }
 
-  function recycle() {
+  function recycle(selection: QueueEntry[]) {
     return run(async () => {
       setResult(null);
-      const tokens = files.map(({ token }) => token);
-      const demo = files.every(({ scanId }) => scanId <= 0);
+      const tokens = selection.map(({ token }) => token);
+      const demo = selection.every(({ scanId }) => scanId <= 0);
       const total = tokens.length;
       setProgress({ done: 0, total });
-      const result = demo ? files.map(({ token, entry }) => {
+      const result = demo ? selection.map(({ token, entry }) => {
         const folder = protectedBy(entry.path);
         return { token, recycled: !folder, locked: false, error: folder ? `Папка защищена от очистки: ${folder}` : null };
       })
         : await api.recycleQueue(tokens, (done) => setProgress({ done, total }));
-      if (demo) logDemo(result.map((item, index) => ({ createdAt: Date.now(), path: files[index].entry.path,
-        bytes: files[index].entry.bytes, status: item.recycled ? "recycled" : "protected", detail: item.error })));
+      if (demo) logDemo(result.map((item, index) => ({ createdAt: Date.now(), path: selection[index].entry.path,
+        bytes: selection[index].entry.bytes, status: item.recycled ? "recycled" : "protected", detail: item.error })));
       const moved = new Set(result.filter((item) => item.recycled).map(({ token }) => token));
       forget(moved);
-      const movedFiles = files.filter(({ token }) => moved.has(token));
+      const movedFiles = selection.filter(({ token }) => moved.has(token));
       onRecycled(movedFiles);
       const failed = result.filter((item) => !item.recycled);
       setFailures(Object.fromEntries(failed.map((item) => [item.token, item])));
       setResult({ moved: movedFiles.length, bytes: movedFiles.reduce((sum, { entry }) => sum + entry.bytes, 0),
-        remaining: failed.length, demo,
+        remaining: files.length - movedFiles.length, demo,
         sources: [...new Map(movedFiles.map(({ source }) => [pathKey(source), source])).values()] });
     });
   }
@@ -120,7 +120,24 @@ export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, o
   const [rescanPath, setRescanPath] = useState("");
   const confirm = useRef<HTMLDialogElement>(null);
   const firstFailure = useRef<HTMLLIElement>(null);
-  const bytes = files.reduce((total, { entry }) => total + entry.bytes, 0);
+  const [profile,setProfile]=useState("all");
+  const [custom,setCustom]=useState<string[]>(()=>{
+    try {
+      const value=JSON.parse(localStorage.getItem("disk-inspector.cleanup-profile") || '["cache"]');
+      if(Array.isArray(value)) return value.filter(v=>typeof v==="string");
+    } catch { /* defaults */ }
+    return ["cache"];
+  });
+  const [omit,setOmit]=useState(new Set<string>());
+  const options = [["cache","Кэш"],["installer","Установщики"],["copies","Дубликаты"],["other","Прочее"]];
+  const kind=(file:QueueEntry)=>file.keeper?"copies":["cache","installer"].includes(file.entry.rule)?file.entry.rule:"other";
+  const allowed=(file:QueueEntry)=>!protectedBy(file.entry.path) && (profile==="all" || (profile==="custom"?custom.includes(kind(file)):profile===kind(file)));
+  const selection=files.filter(file=>allowed(file) && !omit.has(file.token));
+  const split=options.map(([id,label])=>{
+    const group=selection.filter(file=>kind(file)===id);
+    return {id,label,files:group.length,bytes:group.reduce((n,f)=>n+f.entry.bytes,0)};
+  }).filter(part=>part.files);
+  const bytes = selection.reduce((total, { entry }) => total + entry.bytes, 0);
   const failed = files.filter(({ token }) => failures[token]);
   const orderedFiles = failed.length ? [...failed, ...files.filter(({ token }) => !failures[token])] : files;
   const rescanSource = result?.sources.includes(rescanPath) ? rescanPath : result?.sources[0];
@@ -158,11 +175,30 @@ export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, o
         <p>Выбери файл или папку в отчёте, чтобы добавить файлы в очередь.</p>
         <button type="button" className="button secondary" onClick={onBrowse}><FolderOpen size={16} /> К отчёту</button>
       </div> : <>
+        <section className="panel cleanup-plan">
+          <div className="panel-heading"><h2>Предпросмотр очистки</h2>
+            <label className="sort-select"><select aria-label="Профиль очистки" value={profile} disabled={busy}
+              onChange={event=>{setProfile(event.target.value);setOmit(new Set());}}>
+              <option value="all">Вся очередь</option>
+              {options.slice(0,3).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+              <option value="custom">Мой профиль</option>
+            </select></label>
+          </div>
+          {profile==="custom" && <div className="profile-options">{options.map(([id,label])=><label key={id}>
+            <input type="checkbox" disabled={busy} checked={custom.includes(id)} onChange={()=>{
+              const next=custom.includes(id)?custom.filter(v=>v!==id):[...custom,id];
+              setCustom(next);
+              try {localStorage.setItem("disk-inspector.cleanup-profile",JSON.stringify(next));} catch { /* Session only */ }
+            }}/>{label}</label>)}</div>}
+          <div className="plan-meter">{split.map(p=><i key={p.id} data-kind={p.id} style={{flex:p.bytes||1}}/>)}</div>
+          <div className="plan-legend">{split.map(p=><span key={p.id}><i data-kind={p.id}/>{p.label} · {p.files} · {size(p.bytes)}</span>)}</div>
+          <p>Останется в очереди · {files.length-selection.length}. Место на диске освободится после очистки Корзины Windows.</p>
+        </section>
         <div className="panel queue-summary">
-          <div><strong>{size(bytes)}</strong><small>По отчётам · файлов {count(files.length)}</small></div>
+          <div><strong>{size(bytes)}</strong><small>Выбрано {count(selection.length)} из {count(files.length)}</small></div>
           <div className="queue-actions">
             <button type="button" className="button secondary" disabled={busy} onClick={() => void queue.unstage(files)}>Очистить список</button>
-            <button type="button" className="button danger-quiet" disabled={busy} onClick={() => confirm.current?.showModal()}>
+            <button type="button" className="button danger-quiet" disabled={busy || !selection.length} onClick={() => confirm.current?.showModal()}>
               <Trash2 size={16} /> Переместить в Корзину
             </button>
           </div>
@@ -179,6 +215,10 @@ export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, o
               const isFirstFailure = token === failed[0]?.token;
               return <li key={token} className="queue-row" ref={isFirstFailure ? firstFailure : undefined}
                 tabIndex={isFirstFailure ? -1 : undefined}>
+                <input type="checkbox" aria-label={"Включить "+entry.name} disabled={busy || !allowed(file)}
+                  checked={allowed(file) && !omit.has(token)} onChange={()=>setOmit(prev=>{
+                    const next=new Set(prev); if(next.has(token)) next.delete(token); else next.add(token); return next;
+                  })}/>
                 <div className="queue-file">
                   <strong>{entry.name}</strong><code>{entry.path}</code>
                   <small title={rule.detail}>{[owner, rule.label, rule.detail].filter(Boolean).join(" · ")}</small>
@@ -201,13 +241,13 @@ export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, o
       <dialog ref={confirm} className="uninstall-dialog" aria-labelledby="batch-confirm-heading">
         <div className="dialog-header"><div className="dialog-icon"><ListPlus size={20} /></div></div>
         <h2 id="batch-confirm-heading">Переместить файлы в Корзину?</h2>
-        <p>Файлов в списке: {count(files.length)}. Объём по отчётам: {size(bytes)}.</p>
+        <p>Выбрано {count(selection.length)} из {count(files.length)} · {size(bytes)} по отчётам.</p>
         {desktop && <p>Альфа использует собственный список защищённых папок. Проверь его в настройках перед очисткой.</p>}
         <p>Файлы можно восстановить из Корзины Windows. Место освободится после её очистки.</p>
         <div className="dialog-actions">
           <button type="button" className="button secondary" autoFocus onClick={() => confirm.current?.close()}>Отмена</button>
-          <button type="button" className="button danger" disabled={busy || !files.length}
-            onClick={() => { confirm.current?.close(); void queue.recycle(); }}><Trash2 size={16} /> В Корзину</button>
+          <button type="button" className="button danger" disabled={busy || !selection.length}
+            onClick={() => { confirm.current?.close(); void queue.recycle(selection); }}><Trash2 size={16} /> В Корзину</button>
         </div>
       </dialog>
     </main>

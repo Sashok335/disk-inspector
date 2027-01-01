@@ -95,6 +95,16 @@ impl Cleanup {
         Self { database, #[cfg(windows)] state: Mutex::default() }
     }
 
+    pub fn restore(&self,id:i64)->Result<(),String>{
+        #[cfg(windows)]
+        {
+            let _guard=self.state.lock().map_err(|e|e.to_string())?;
+            windows::restore(&self.database,id)
+        }
+        #[cfg(not(windows))]
+        {let _=id;Err("Восстановление доступно в Windows.".into())}
+    }
+
     pub fn database(&self) -> &std::path::Path {
         &self.database
     }
@@ -122,7 +132,7 @@ impl Cleanup {
         // Serialize the final protection check with rule changes across app instances.
         let check = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| error.to_string())?;
-        let rules = cleanup_state::protected(&check).map_err(|error| error.to_string())?;
+        let rules = cleanup_state::effective(&check).map_err(|error| error.to_string())?;
         let protection = Self::check_protection(file, &rules);
         let blocked = protection.is_err();
         let result = protection.and_then(|_| file.recycle(locker));
@@ -131,6 +141,9 @@ impl Cleanup {
             Ok(Outcome::Locked { .. }) => ("locked", Some("Файл используется программой.")),
             Err(error) => (if blocked { "protected" } else { "failed" }, Some(error.as_str())),
         };
+        if matches!(&result, Ok(Outcome::Recycled)) {
+            let _=check.execute("INSERT INTO recycle_receipts(journal_id,identity) VALUES (?1,?2)",rusqlite::params![id,file.receipt()]);
+        }
         // If recording fails after a move, the durable pending row reports an unknown result.
         let _ = cleanup_state::finish(&check, id, status, detail).and_then(|_| check.commit());
         result
@@ -142,7 +155,7 @@ impl Cleanup {
             let mut state = self.state.lock().map_err(|error| error.to_string())?;
             let (pending, prepared) = windows::Pending::from_report(entry)?;
             let db = store::connect(&self.database).map_err(|error| error.to_string())?;
-            Self::check_protection(&pending, &cleanup_state::protected(&db).map_err(|error| error.to_string())?)?;
+            Self::check_protection(&pending, &cleanup_state::effective(&db).map_err(|error| error.to_string())?)?;
             if Self::reserved(&state, &prepared.path) {
                 return Err("Эта копия нужна для проверки дубликатов в очереди.".into());
             }
@@ -196,7 +209,7 @@ impl Cleanup {
             let mut state = self.state.lock().map_err(|error| error.to_string())?;
             let file = state.queue.get_mut(token).ok_or("Файл уже отсутствует в очереди.")?;
             let db = store::connect(&self.database).map_err(|error| error.to_string())?;
-            Self::check_protection(file, &cleanup_state::protected(&db).map_err(|error| error.to_string())?)?;
+            Self::check_protection(file, &cleanup_state::effective(&db).map_err(|error| error.to_string())?)?;
             file.inspect()
         }
         #[cfg(not(windows))]
@@ -292,7 +305,7 @@ impl Cleanup {
             .filter_map(|pending| pending.guard.as_ref().map(|g| g.keeper.path.to_lowercase()))
             .collect();
         let db = store::connect(&self.database).map_err(|error| error.to_string())?;
-        let rules = cleanup_state::protected(&db).map_err(|error| error.to_string())?;
+        let rules = cleanup_state::effective(&db).map_err(|error| error.to_string())?;
         let mut staged = Staged::default();
         for entry in entries {
             let result = windows::Pending::from_report(&entry).and_then(|(mut file, prepared)| {

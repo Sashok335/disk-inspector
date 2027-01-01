@@ -65,7 +65,7 @@ pub fn recommendations(
     catalog: apps::Catalog,
 ) -> Result<Review, String> {
     let rules =
-        cleanup_state::protected(&store::connect(cleanup).map_err(error)?).map_err(error)?;
+        cleanup_state::effective(&store::connect(cleanup).map_err(error)?).map_err(error)?;
     let db = store::connect(database).map_err(error)?;
     let snapshot = db.unchecked_transaction().map_err(error)?;
     let mut result = Review::default();

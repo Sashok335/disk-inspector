@@ -11,6 +11,7 @@ mod games;
 mod insights;
 mod model;
 mod preview;
+mod profiles;
 #[cfg(windows)]
 mod notifications;
 mod platform;
@@ -272,6 +273,15 @@ async fn protected_folders(engine: State<'_, Engine>) -> Result<Vec<String>, Str
 async fn set_protected_folder(engine: State<'_, Engine>, path: String, enabled: bool) -> Result<Vec<String>, String> {
     let database = engine.cleanup.database().to_owned();
     background(move || cleanup_state::set_protected(&database, &path, enabled)).await
+}
+
+#[tauri::command]
+fn builtin_protection()->Vec<String>{cleanup_state::builtins()}
+
+#[tauri::command]
+async fn restore_file(engine: State<'_,Engine>,id:i64)->Result<(),String>{
+    let cleanup=Arc::clone(&engine.cleanup);
+    background(move ||cleanup.restore(id)).await
 }
 
 #[tauri::command]
@@ -844,6 +854,23 @@ async fn photo_candidates(engine: State<'_, Engine>, scan_id:i64) -> Result<anal
 }
 
 #[tauri::command]
+async fn transfer_settings(app:tauri::AppHandle,data:Option<String>)->Result<Option<String>,String>{
+    background(move||profiles::backup(app,data)).await
+}
+
+#[tauri::command]
+async fn history_profile(app:tauri::AppHandle,engine:State<'_,Engine>,action:String)->Result<profiles::Profile,String>{
+    let db=engine.database.clone();
+    background(move||profiles::profile(app,&db,&action)).await
+}
+
+#[tauri::command]
+async fn merge_protection(engine:State<'_,Engine>,paths:Vec<String>)->Result<(),String>{
+    let db=engine.cleanup.database().to_owned();
+    background(move||cleanup_state::merge(&db,paths)).await
+}
+
+#[tauri::command]
 async fn save_analytics(app: tauri::AppHandle, format:String, data:String) -> Result<Option<String>, String> {
     background(move || analytics::export(app, format, data)).await
 }
@@ -916,7 +943,7 @@ fn main() {
                 app.path().app_local_data_dir()?
             };
             std::fs::create_dir_all(&directory)?;
-            let database = directory.join("index.sqlite3");
+            let database = profiles::database(&directory);
             store::initialize(&database)?;
             let cleanup_database = directory.join("cleanup.sqlite3");
             cleanup_state::initialize(&cleanup_database)?;
@@ -941,6 +968,9 @@ fn main() {
             photo_candidates,
             duplicate_folders,
             save_analytics,
+            history_profile,
+            merge_protection,
+            transfer_settings,
             developer_items,
             preview_text,
             review_scan,
@@ -970,6 +1000,8 @@ fn main() {
             protected_folders,
             set_protected_folder,
             cleanup_journal,
+            restore_file,
+            builtin_protection,
             game_library,
             game_details,
             game_storage,

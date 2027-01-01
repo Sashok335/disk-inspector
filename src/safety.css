@@ -1,0 +1,22 @@
+.cleanup-plan, .preferences-transfer { padding: 16px 18px; margin: 0 0 14px; }
+.cleanup-plan .panel-heading { padding: 0; gap: 12px; flex-wrap: wrap; }
+.plan-meter { display: flex; height: 7px; background: var(--sidebar); border-radius: 6px; gap: 2px; overflow: hidden; margin: 14px 0 12px; }
+.cleanup-plan i { background: var(--accent); }
+.cleanup-plan i[data-kind=copies] { background: #76c1ab; }
+.cleanup-plan i[data-kind=installer] { background: #879dde; }
+.cleanup-plan i[data-kind=other] { background: #be8bcc; }
+.plan-legend, .profile-options, .preferences-transfer>div { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; }
+.plan-legend span, .profile-options label { display: inline-flex; gap: 7px; align-items: center; font-size: 13px; }
+.plan-legend i { width: 8px; height: 8px; border-radius: 50%; }
+.profile-options { margin-top: 12px; }
+.queue-row input, .profile-options input { accent-color: var(--accent); width: 16px; height: 16px; flex-shrink: 0; }
+.queue-row:has(input:not(:checked)) .queue-file strong { color: var(--muted); }
+.cleanup-plan p,.preferences-transfer>p,.builtins { font-size: 13px; margin: 12px 0 0; color: var(--secondary); overflow-wrap: anywhere; }
+.preferences-transfer>div { margin-top: 12px; gap: 8px; }
+.preferences-transfer h3 { font-size: 14px; margin: 18px 0 0; border-top: 1px solid var(--line); padding-top: 14px; }
+.preferences-transfer p.error-text { color: var(--danger); }
+.restore-path { overflow-wrap: anywhere; }
+.builtins { padding: 0 16px 12px; }
+.builtins code { display: block; margin-top: 6px; font-size: 12px; }
+.builtins summary { cursor: pointer; }
+.journal-actions .search { width: min(100%, 300px); }

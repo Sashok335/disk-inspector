@@ -5,6 +5,7 @@ import { api, desktop, pathKey, protectedBy } from "./data";
 const demoKey = "disk-inspector.demo-protected";
 
 export function useProtection() {
+  const [fixed,setFixed] = useState<string[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
   const [busy, setBusy] = useState(desktop);
   const [error, setError] = useState<string | null>(null);
@@ -19,7 +20,7 @@ export function useProtection() {
       return;
     }
     let active = true;
-    void api.protected().then((items) => { if (active) setFolders(items); })
+    void Promise.all([api.protected(),api.builtin()]).then(([items,builtins]) => { if (active) {setFolders(items);setFixed(builtins);} })
       .catch((failure: unknown) => { if (active) setError(String(failure)); })
       .finally(() => { request.current = false; if (active) setBusy(false); });
     return () => { active = false; };
@@ -44,7 +45,7 @@ export function useProtection() {
     finally { request.current = false; setBusy(false); }
   }
 
-  return { folders, busy, error, change, matches: (path: string) => protectedBy(path, folders) };
+  return { folders, fixed, busy, error, change, matches: (path: string) => protectedBy(path, folders) ?? protectedBy(path,fixed) };
 }
 
 export function ProtectionSettings({ protection, disabled }: { protection: ReturnType<typeof useProtection>; disabled: boolean }) {
@@ -54,7 +55,8 @@ export function ProtectionSettings({ protection, disabled }: { protection: Retur
       <button type="button" className="button secondary" disabled={busy || disabled}
         onClick={() => void protection.change(null, true)}><FolderPlus size={16} /> Добавить папку</button></div>
     <p className="protection-hint">Файлы внутри этих папок видны в отчётах. Очистка Disk Inspector пропускает их.</p>
-    {desktop && <p className="protection-hint">У альфа-версии свой список защиты. Папки из стабильной версии сюда не переносятся.</p>}
+    {!!protection.fixed.length && <details className="builtins"><summary>Всегда под защитой · {protection.fixed.length}</summary>
+      {protection.fixed.map(path=><code key={path}>{path}</code>)}</details>}
     {error && <p className="tool-empty error-text" role="alert">{error}</p>}
     {!folders.length && <p className="tool-empty quiet">{busy ? "Загружаю папки…" : "Защищённых папок пока нет"}</p>}
     <ul className="tool-list">

@@ -86,7 +86,7 @@ export type LibraryGame = {
   report: { scanId: number; folderId: number; bytes: number; estimated: boolean } | null;
 };
 export type JournalEntry = { id: number; createdAt: number; path: string; bytes: number;
-  status: "recycled" | "locked" | "protected" | "failed" | "pending"; detail: string | null };
+  canRestore?: boolean; status: "restored" | "recycled" | "locked" | "protected" | "failed" | "pending"; detail: string | null };
 
 export const desktop = isTauri();
 export const reportSource = (scan: Scan) => scan.source ?? scan.root;
@@ -144,6 +144,8 @@ export const api = {
   stageSelection: (scanId: number, items: Selection[]) => invoke<Staged>("stage_selection", { scanId,
     selection: items.map(({ entry, keep, hash }) => ({ id: entry.id, keep, hash })) }),
   cancelSearch: (requestId: string) => invoke<void>("cancel_report_search", { requestId }),
+  builtin: () => invoke<string[]>("builtin_protection"),
+  restore: (id:number) => invoke<void>("restore_file",{id}),
   protected: () => invoke<string[]>("protected_folders"),
   protect: (path: string, enabled: boolean) => invoke<string[]>("set_protected_folder", { path, enabled }),
   journal: (before: number | null) => invoke<JournalEntry[]>("cleanup_journal", { before }),

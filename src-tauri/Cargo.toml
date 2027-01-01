@@ -1,6 +1,6 @@
 [package]
 name = "disk-inspector"
-version = "2.0.0-alpha.5"
+version = "2.0.0-alpha.6"
 edition = "2021"
 
 [build-dependencies]
@@ -9,7 +9,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 blake3 = { version = "1", features = ["pure"] }
 fs2 = "0.4"
-rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.37", features = ["bundled", "hooks", "backup"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"

@@ -183,7 +183,7 @@ fn allowed(e: &Entry, protected: &[String]) -> bool {
 }
 
 fn protection(cleanup: &Path) -> Result<Vec<String>, String> {
-    cleanup_state::protected(&store::connect(cleanup).map_err(err)?).map_err(err)
+    cleanup_state::effective(&store::connect(cleanup).map_err(err)?).map_err(err)
 }
 
 pub fn analyze(
@@ -532,7 +532,7 @@ pub fn export(
     Ok(Some(platform::display_path(&path)))
 }
 
-fn save(path: &Path, data: &str) -> Result<(), String> {
+pub(crate) fn save(path: &Path, data: &str) -> Result<(), String> {
     let mut output = fs::OpenOptions::new()
         .create_new(true)
         .write(true)

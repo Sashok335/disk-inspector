@@ -181,6 +181,8 @@ impl Pending {
         ))
     }
 
+    pub(super) fn receipt(&self)->String { self.identity.receipt() }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -493,6 +495,68 @@ impl Drop for Apartment {
         }
     }
 }
+
+impl FileIdentity {
+    fn receipt(&self) -> String {
+        format!("{}:{}:{}:{}:{}", self.volume, self.id, self.created, self.modified, self.size)
+    }
+}
+
+pub(super) fn restore(database:&Path,id:i64)->Result<(),String>{
+    let mut db=crate::store::connect(database).map_err(|e|e.to_string())?;
+    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+    let (path,bytes,expected):(String,u64,String)=tx.query_row(
+        "SELECT path,bytes,identity FROM cleanup_journal JOIN recycle_receipts ON journal_id=id
+        WHERE id=?1 AND status='recycled' AND restored_at IS NULL",[id],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|"У этой записи нет подтверждения для восстановления.")?;
+    let target=Path::new(&path);
+    let parent=target.parent().ok_or("Недоступен исходный путь.")?;
+    if !local_fixed(&path) || is_windows_file(&path)
+        || !fs::canonicalize(parent).is_ok_and(|p|platform::display_path(&p).eq_ignore_ascii_case(&platform::display_path(parent)))
+        || !fs::symlink_metadata(target).is_err_and(|e|e.kind()==io::ErrorKind::NotFound) {
+        return Err("Исходная папка недоступна, изменилась или имя уже занято. Проверь Корзину Windows.".into());
+    }
+    let script=include_str!("restore.ps1");
+    let list=platform::powershell(script).env("DI_RESTORE_DEST",&path).env_remove("DI_RESTORE_SOURCE")
+        .output().map_err(|e|e.to_string())?;
+    let candidates:Vec<String>=serde_json::from_slice(&list.stdout).map_err(|_|"Не удалось прочитать Корзину Windows.")?;
+    let same=|p:&Path|identity(p).is_ok_and(|v|v.receipt()==expected);
+    let mut exact=candidates.iter().filter(|p|local_fixed(p) && same(Path::new(p)));
+    let item=exact.next().ok_or("Исходный файл не найден в Корзине или изменился.")?;
+    if exact.next().is_some(){return Err("В Корзине несколько совпадений. Восстанови файл через Проводник.".into());}
+    let status=platform::powershell(script).env("DI_RESTORE_DEST",&path).env("DI_RESTORE_SOURCE",item)
+        .status().map_err(|e|e.to_string())?;
+    if !status.success() || !same(target){return Err("Windows не подтвердила восстановление. Проверь исходную папку.".into());}
+    tx.execute_batch(&format!("UPDATE recycle_receipts SET restored_at=strftime('%s','now')*1000 WHERE journal_id={id};
+        UPDATE cleanup_journal SET detail='Восстановлен из Корзины' WHERE id={id};")).map_err(|e|e.to_string())?;
+    let new_id=crate::cleanup_state::begin(&tx,&path,bytes).map_err(|e|e.to_string())?;
+    crate::cleanup_state::finish(&tx,new_id,"restored",None).map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e|e.to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn restores_exact_file_and_never_overwrites() {
+    let Some(base)=std::env::var_os("DISK_INSPECTOR_LOCK_TEST_ROOT") else{return;};
+    let root=Path::new(&base).join("di-restore");
+    fs::create_dir_all(&root).unwrap();
+    let file=root.join("файл с пробелами.txt");
+    let db=Path::new(&base).join("restore.sqlite3");
+    crate::cleanup_state::initialize(&db).unwrap();
+    fs::write(&file,b"take me back").unwrap();
+    let cleanup=super::Cleanup::new(db.clone());
+    let (mut pending,_)=Pending::prepare(&file).unwrap();
+    assert!(matches!(cleanup.recycle_logged(&mut pending,None).unwrap(),Outcome::Recycled));
+    fs::write(&file,b"another file").unwrap();
+    assert!(cleanup.restore(1).is_err());
+    assert_eq!(fs::read(&file).unwrap(),b"another file");
+    fs::remove_file(&file).unwrap();
+    cleanup.restore(1).unwrap();
+    assert_eq!(fs::read(&file).unwrap(),b"take me back");
+    assert!(cleanup.restore(1).is_err());
+    assert_eq!(crate::cleanup_state::journal(&db,None).unwrap().len(),2);
+}
+
 
 fn recycle_item(path: &Path) -> Result<(), String> {
     // Shell file operations run in an STA. Join synchronously inside the Tauri blocking task.

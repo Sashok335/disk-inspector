@@ -46,6 +46,8 @@ import { Commands, Exclusions, Overview, RankedMap, ScanQueue, savedExclusions }
 import "./styles.css";
 import "./workspace.css";
 import "./library.css";
+import "./safety.css";
+import { ProfileSettings } from "./ProfileSettings";
 
 const initialLimit = 120;
 const pageLimit = 600;
@@ -145,11 +147,13 @@ function App() {
   const [backgroundScanId, setBackgroundScanId] = useState<number | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [cleanupTarget, setCleanupTarget] = useState<{ entry: Entry; scanId: number; owner?: string; queueToken?: string } | null>(null);
+  const movedPaths=useRef(new Map<string,string>());
   const [recycled, setRecycled] = useState<Set<string>>(() => new Set());
   const protection = useProtection();
   const [demoJournal, setDemoJournal] = useState<JournalEntry[]>([]);
   const journalId = useRef(0);
   const queue = useCleanupQueue(setNotice, (files) => {
+    for(const file of files) movedPaths.current.set(file.scanId+":"+file.entry.id, pathKey(file.entry.path));
     setRecycled((items) => new Set([...items, ...files.map(({ scanId, entry }) => `${scanId}:${entry.id}`)]));
   }, protection.matches, (entries) => {
     const newEntries = entries.map((entry) => ({ ...entry, id: ++journalId.current })).reverse();
@@ -566,6 +570,7 @@ function App() {
       setLastRun(null);
       setBackgroundScanId(null);
       setReportBack(null);
+      movedPaths.current.clear();
       setRecycled(new Set());
       showScan(null, target.current.path, true);
       setHistoryStatus({ text: `История сканов очищена · отчётов удалено: ${count(deleted)}` });
@@ -1084,6 +1089,7 @@ function App() {
                 onClick={() => historyDialog.current?.showModal()}><Trash2 size={15} aria-hidden="true" />
                 {clearingHistory ? "Очищаю…" : "Очистить историю"}</button>
             </section>}
+            {desktop && <ProfileSettings folders={protection.folders} disabled={updateBlocked || protection.busy || !!protection.error || !!queue.files.length}/> }
             <ProtectionSettings protection={protection} disabled={queue.busy} />
           </Appearance>
         ) : tab === "games" ? (
@@ -1098,7 +1104,7 @@ function App() {
             scanBusy={finding || busy || picking || loadingStorage} onRescan={rescan}
             onResolve={({ scanId, entry, token }) => setCleanupTarget({ entry, scanId, queueToken: token, owner: findOwner(ownership, entry.path)?.app.name })} />
         ) : tab === "journal" ? (
-          <CleanupJournal onBack={() => navigate("cleanup")} onCompare={() => navigate("comparison")} demoEntries={demoJournal} revision={queue.busy} />
+          <CleanupJournal restored={path=>setRecycled(old=>new Set([...old].filter(id=>movedPaths.current.get(id)!==pathKey(path))))} onBack={() => navigate("cleanup")} onCompare={() => navigate("comparison")} demoEntries={demoJournal} revision={queue.busy} />
         ) : tab === "apps" ? (
           <Applications onRescan={rescan} scanBusy={busy || finding || loadingStorage} state={application} selectedId={appId} onSelect={setAppId} notice={noticePanel}
             onInspect={(app, index) => void inspectApp(app, index)}
@@ -1347,6 +1353,7 @@ function App() {
       {cleanupTarget && <FileCleanup {...cleanupTarget}
         onDismiss={() => setCleanupTarget(null)}
         onRecycled={() => {
+          movedPaths.current.set(cleanupTarget.scanId+":"+cleanupTarget.entry.id,pathKey(cleanupTarget.entry.path));
           setRecycled((items) => new Set(items).add(`${cleanupTarget.scanId}:${cleanupTarget.entry.id}`));
           const queued = queue.files.filter(({ entry }) => entry.path === cleanupTarget.entry.path);
           const sourceReport = history.find(({ id }) => id === cleanupTarget.scanId);

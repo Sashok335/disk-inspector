@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "disk-inspector"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 dependencies = [
  "blake3",
  "fs2",

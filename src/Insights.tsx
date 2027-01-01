@@ -23,7 +23,7 @@ export function LiveMap({ progress, radial, path }: { progress: Progress; radial
   </section>;
 }
 
-function demoTrend(): Sample[] {
+export function demoTrend(): Sample[] {
   return [281, 282, 286, 286, 285, 291, 301, 302, 301, 299, 303, 305, 309, 310, 308, 308, 312.6, 319, 323, 321, 322, 322.1]
     .map((n, i) => ({ stamp: demoHistory[0].createdAt - (21-i)*DAY, used: n * 1024 ** 3, bytes: n * 1024 ** 3 }));
 }

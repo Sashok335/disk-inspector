@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import {
-  PanelsTopLeft, PanelLeft, Code2, Eye, Pin, Star, Brush, Copy, Clipboard, FileSearch, Activity, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
+  ChartNoAxesCombined, PanelsTopLeft, PanelLeft, Code2, Eye, Pin, Star, Brush, Copy, Clipboard, FileSearch, Activity, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
   Folder, FolderOpen, Gamepad2, Gauge, GitCompareArrows, HardDrive, Info, ListPlus, RefreshCw, ScanLine, Search,
   Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
@@ -14,6 +14,7 @@ import {
   type Scan,
 } from "./data";
 import { listen } from "@tauri-apps/api/event";
+import { Analytics } from "./Analytics";
 import { Growth } from "./Insights";
 import { ScanIssues } from "./ScanIssues";
 import { ScanSession, ScanMonitor, ScanControls, ScanShortcut } from "./ScanMonitor";
@@ -56,8 +57,8 @@ function favoritesFromSettings(): string[] {
 }
 const quickCategories = ["cache", "installers", "archives"];
 const demoRoot = demoFolder(demoScan.rootId, "", null, initialLimit);
-type Tab = "overview" | "dev" | "review" | "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
-type ResultsTab = "dev" | "review" | "search" | "comparison";
+type Tab = "analytics" | "overview" | "dev" | "review" | "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
+type ResultsTab = "analytics" | "dev" | "review" | "search" | "comparison";
 type FolderStep = { scanId: number; folderId: number };
 type FolderTrail = { back: FolderStep[]; forward: FolderStep[] };
 const compactViewport = window.matchMedia("(max-width: 1040px)");
@@ -66,7 +67,7 @@ const subscribeToViewport = (notify: () => void) => {
   return () => compactViewport.removeEventListener("change", notify);
 };
 const tabLabels: Record<Tab, string> = {
-  overview: "Мои диски", dev: "Разработка", review: "Рекомендации", disk: "Хранилище", apps: "Приложения", comparison: "Сравнение", cleanup: "Очистка",
+  analytics: "Аналитика", overview: "Мои диски", dev: "Разработка", review: "Рекомендации", disk: "Хранилище", apps: "Приложения", comparison: "Сравнение", cleanup: "Очистка",
   journal: "Журнал очистки", settings: "Настройки", search: "Поиск по дискам", games: "Игры",
 };
 
@@ -126,7 +127,9 @@ function App() {
   const [categoryResult, setCategoryResult] = useState<{ report: number; totals: CategoryTotal[]; error: string | null } | null>(null);
   const [menu, setMenu] = useState<EntryMenuTarget | null>(null);
   const [reviewTarget, setReviewTarget] = useState<ReviewTarget | null>(null);
-  const [finding, setFinding] = useState(false);
+  const [reviewing, setFinding] = useState(false);
+  const [analyzing,setAnalyzing] = useState(false);
+  const finding = reviewing || analyzing;
   const [marks, setMarks] = useState(new Set<number>());
   const anchor = useRef<number | null>(null);
   const [pickedEntry, setPickedEntry] = useState<Entry | null>(null);
@@ -242,7 +245,7 @@ function App() {
   }
 
   useLayoutEffect(() => {
-    const position = tab === "dev" || tab === "review" || tab === "search" || tab === "comparison" ? resultsPosition.current[tab] : undefined;
+    const position = tab === "analytics" || tab === "dev" || tab === "review" || tab === "search" || tab === "comparison" ? resultsPosition.current[tab] : undefined;
     window.scrollTo(0, position?.top ?? 0);
     if (position?.opener?.isConnected && position.opener.getClientRects().length) {
       position.opener.focus({ preventScroll: true });
@@ -629,10 +632,10 @@ function App() {
     const previous = currentTab.current;
     if (next === previous) return;
     setMenu(null);
-    if (previous === "dev" || previous === "review" || previous === "search" || previous === "comparison") {
+    if (previous === "analytics" || previous === "dev" || previous === "review" || previous === "search" || previous === "comparison") {
       resultsPosition.current[previous] = { top: window.scrollY, opener };
     }
-    if (next === "dev" || next === "review" || next === "search" || next === "comparison") {
+    if (next === "analytics" || next === "dev" || next === "review" || next === "search" || next === "comparison") {
       setOpenedResults((opened) => opened[next] ? opened : { ...opened, [next]: true });
     }
     if (previous === "disk") {
@@ -646,7 +649,7 @@ function App() {
 
   function openResult(report: Scan, entry: Entry, opener: HTMLElement) {
     const source = currentTab.current;
-    if (source !== "dev" && source !== "review" && source !== "search" && source !== "comparison") return;
+    if (source !== "analytics" && source !== "dev" && source !== "review" && source !== "search" && source !== "comparison") return;
     showScan(report, undefined, false, { id: entry.directory ? entry.id : entry.parentId ?? report.rootId });
     selectEntry(entry);
     setReportBack(source);
@@ -972,6 +975,9 @@ function App() {
               <button type="button" title={tabLabels.disk} aria-current={tab === "disk" ? "page" : undefined} onClick={() => navigate("disk")}>
                 <HardDrive size={17} /> Хранилище
               </button>
+              <button type="button" title={tabLabels.analytics} aria-current={tab === "analytics" ? "page" : undefined} onClick={() => navigate("analytics")}>
+                <ChartNoAxesCombined size={17}/> Аналитика{analyzing && <span className="scan-spinner"/>}
+              </button>
               <button type="button" title={tabLabels.apps} aria-current={tab === "apps" ? "page" : undefined} onClick={() => navigate("apps")}>
                 <Box size={17} /> Приложения
               </button>
@@ -980,7 +986,7 @@ function App() {
               </button>
               <button type="button" title={tabLabels.review} aria-current={tab === "review" ? "page" : undefined} onClick={() => {
                 if (activeReport && (!reviewTarget || tab === "disk" && activeReport.id !== reviewTarget.report.id)) review(activeReport); else navigate("review");
-              }}><Brush size={17} /> Рекомендации{finding && <span className="scan-spinner" />}</button>
+              }}><Brush size={17} /> Рекомендации{reviewing && <span className="scan-spinner" />}</button>
               <button type="button" title={tabLabels.cleanup} aria-current={tab === "cleanup" || tab === "journal" ? "page" : undefined} onClick={() => navigate("cleanup")}>
                 <Trash2 size={17} /> Очистка{queue.files.length > 0 && <span className="nav-count">{count(queue.files.length)}</span>}
               </button>
@@ -1035,12 +1041,19 @@ function App() {
           <div className="privacy"><ShieldCheck size={17} /><span>Файлы остаются на устройстве</span></div>
         </aside>
 
+        {openedResults.analytics && <div className="results-view" hidden={tab!=="analytics"}>
+          <Analytics reports={knownReports} drives={drives} active={scan} visible={tab==="analytics"}
+            revision={JSON.stringify([sampleRevision,protection.folders,application.loading,application.catalog.apps.length])}
+            blocked={busy||reviewing||application.measuring||clearingHistory||queue.busy||protection.busy}
+            queue={queue} moved={recycled} protectedBy={protection.matches} busy={setAnalyzing}
+            notice={noticePanel} browse={()=>navigate("disk")} open={openResult}/>
+        </div>}
         {openedResults.dev && <div className="results-view" hidden={tab!=="dev"}>
           <Developer visible={tab==="dev"} reports={knownReports} active={scan} browse={()=>navigate("disk")} open={openResult} protectedBy={protection.matches}/>
         </div>}
         {openedResults.review && <div className="results-view" hidden={tab !== "review"}>
           <ReviewPage target={reviewTarget} change={next => { setNotice(null); setReviewTarget(next); }} reports={knownReports} queue={queue}
-            blocked={busy || application.measuring || clearingHistory} running={finding} setRunning={setFinding}
+            blocked={busy || analyzing || application.measuring || clearingHistory} running={reviewing} setRunning={setFinding}
             protectedBy={protection.matches} revision={JSON.stringify([protection.folders, application.loading, application.catalog.apps.length])}
             notice={noticePanel} browse={() => navigate("disk")} open={openResult} moved={recycled} />
         </div>}

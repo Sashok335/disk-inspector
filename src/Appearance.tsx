@@ -1,10 +1,12 @@
-import { ChartPie, Gauge, LayoutGrid, Monitor, Palette as PaletteIcon, X } from "lucide-react";
+import { ChartBar, ChartPie, Gauge, LayoutGrid, Monitor, Palette as PaletteIcon, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 const themeGroups = { classic: "Классика", neon: "Неон", contrast: "Контраст" } as const;
 type ThemeGroup = keyof typeof themeGroups;
 
 const themes = [
+  { id: "aurora", group: "neon", label: "Аврора", description: "Полярное сияние и мятное стекло" },
+  { id: "ember", group: "neon", label: "Пульс", description: "Рубиновый свет на чёрном стекле" },
   { id: "graphite", group: "classic", label: "Графит", description: "Тёмные тона, янтарный акцент" },
   { id: "midnight", group: "classic", label: "Полночь", description: "Холодные тона, голубой акцент" },
   { id: "paper", group: "classic", label: "Бумага", description: "Светлый фон, медный акцент" },
@@ -29,8 +31,8 @@ const chartKey = "disk-inspector.chart";
 const loadKey = "disk-inspector.scan-load";
 const incrementalKey = "disk-inspector.scan-usn";
 const darkMode = window.matchMedia("(prefers-color-scheme: dark)");
-type ChartStyle = "treemap" | "sunburst";
-type ScanLoad = "normal" | "gentle";
+export type ChartStyle = "treemap" | "sunburst" | "bars";
+type ScanLoad = "normal" | "gentle" | "adaptive";
 
 function readPreference(key: string) {
   try { return localStorage.getItem(key); }
@@ -59,12 +61,39 @@ function savedEffects() {
 export function useAppearance() {
   const [theme, setTheme] = useState(savedTheme);
   const [effects, setEffects] = useState(savedEffects);
-  const [chart, setChart] = useState<ChartStyle>(() => readPreference(chartKey) === "sunburst" ? "sunburst" : "treemap");
-  const [scanLoad, setScanLoad] = useState<ScanLoad>(() => readPreference(loadKey) === "gentle" ? "gentle" : "normal");
-  const [incremental, setIncremental] = useState(() => readPreference(incrementalKey) === "on");
+  const [chart, setChart] = useState<ChartStyle>(() => {
+    const saved = readPreference(chartKey);
+    return saved === "sunburst" || saved === "bars" ? saved : "treemap";
+  });
+  const [scanLoad, setScanLoad] = useState<ScanLoad>(() => {
+    const saved = readPreference(loadKey);
+    return saved === "gentle" || saved === "adaptive" ? saved : "normal";
+  });
   const [systemDark, setSystemDark] = useState(darkMode.matches);
   const systemPalette: Palette = systemDark ? "graphite" : "paper";
 
+  const [large, setLarge] = useState(() => readPreference("disk-inspector.large-map") === "on");
+  const [baseAccent, setBaseAccent] = useState("#efb779");
+  const [accent, setAccent] = useState(() => readPreference("disk-inspector.accent") || "");
+  const light = ["paper","blueprint","clay"].includes(theme === "system" ? systemPalette : theme);
+  useLayoutEffect(() => {
+    const style = document.documentElement.style;
+    if (/^#[0-9a-f]{6}$/i.test(accent)) {
+      // Keep dark or very pale user colors legible on either base palette.
+      const rgb = [1,3,5].map(i => parseInt(accent.slice(i,i+2),16));
+      const luminance = () => rgb.reduce((sum,c,i) => sum + [0.2126,0.7152,0.0722][i] *
+        (c <= 10 ? c/3294.6 : ((c/255+.055)/1.055)**2.4), 0);
+      while (light ? luminance() > .135 : luminance() < .36) {
+        rgb.forEach((v,i) => { rgb[i] = light ? Math.floor(v*.93) : Math.ceil(v+(255-v)*.07); });
+      }
+      style.setProperty("--accent", "rgb("+rgb.join(",")+")");
+      style.setProperty("--accent-hover", "color-mix(in srgb, var(--accent) 86%, var(--text))");
+      style.setProperty("--on-accent", light ? "#fff" : "#101215");
+    } else for (const name of ["--accent","--accent-hover","--on-accent"]) style.removeProperty(name);
+  }, [accent,light]);
+  function changeAccent(value: string) { setAccent(value); persist("disk-inspector.accent", value); }
+  function changeLarge(value: boolean) { setLarge(value); persist("disk-inspector.large-map", value ? "on" : "off"); }
+  const [incremental, setIncremental] = useState(() => readPreference(incrementalKey) === "on");
   useEffect(() => {
     const synchronize = () => setSystemDark(darkMode.matches);
     darkMode.addEventListener("change", synchronize);
@@ -73,7 +102,14 @@ export function useAppearance() {
   }, []);
 
   useLayoutEffect(() => {
-    document.documentElement.dataset.palette = theme === "system" ? systemPalette : theme;
+    const palette = theme === "system" ? systemPalette : theme;
+    document.documentElement.dataset.palette = palette;
+    const swatch = document.createElement("span");
+    swatch.dataset.palette = palette;
+    document.body.appendChild(swatch);
+    const color = getComputedStyle(swatch).getPropertyValue("--accent").trim();
+    swatch.remove();
+    if (/^#[0-9a-f]{6}$/i.test(color)) setBaseAccent(color);
   }, [theme, systemPalette]);
 
   useLayoutEffect(() => {
@@ -107,7 +143,7 @@ export function useAppearance() {
     persist(incrementalKey, enabled ? "on" : "off");
   }
 
-  return { theme, systemPalette, chooseTheme, effects, chooseEffects, chart, chooseChart, scanLoad, chooseScanLoad,
+  return { baseAccent, large, changeLarge, accent, changeAccent, theme, systemPalette, chooseTheme, effects, chooseEffects, chart, chooseChart, scanLoad, chooseScanLoad,
     incremental, chooseIncremental };
 }
 
@@ -172,7 +208,7 @@ function ThemePicker({ theme, systemPalette, chooseTheme }: Pick<ReturnType<type
   </>;
 }
 
-export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseEffects, chart, chooseChart,
+export function Appearance({ baseAccent, large, changeLarge, accent, changeAccent, theme, systemPalette, chooseTheme, effects, chooseEffects, chart, chooseChart,
   scanLoad, chooseScanLoad, incremental, chooseIncremental, updatesPanel, children }: ReturnType<typeof useAppearance> & {
   updatesPanel?: ReactNode; children?: ReactNode;
 }) {
@@ -189,6 +225,16 @@ export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseE
         <input className="appearance-switch" type="checkbox" role="switch" checked={effects}
           aria-labelledby="effects-label" aria-describedby="effects-hint" onChange={(event) => chooseEffects(event.target.checked)} />
       </label>
+      <div className="panel customize">
+        <label><input type="color" aria-label="Цвет акцента" value={accent || baseAccent}
+          onChange={event=>changeAccent(event.target.value)} />Цвет акцента</label>
+        <button className="text-button" disabled={!accent} onClick={()=>changeAccent("")}>Вернуть цвет темы</button>
+        <span className="quiet">Яркость подстраивается под фон</span>
+      </div>
+      <label className="panel appearance-effects">
+        <span><strong>Увеличенная карта</strong><span>Больше места для диаграммы и подписей папок</span></span>
+        <input className="appearance-switch" type="checkbox" role="switch" checked={large} onChange={e=>changeLarge(e.target.checked)}/>
+      </label>
       <div className="settings-options">
         <fieldset className="panel settings-choice">
           <legend>Диаграмма хранилища</legend>
@@ -196,6 +242,10 @@ export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseE
             <label><LayoutGrid size={17} aria-hidden="true" />
               <span><strong>Блоки</strong><small>Площадь по объёму</small></span>
               <input type="radio" name="chart" value="treemap" checked={chart === "treemap"} onChange={() => chooseChart("treemap")} />
+            </label>
+            <label><ChartBar size={17} aria-hidden="true"/>
+              <span><strong>Полосы</strong><small>Крупнейшие объекты</small></span>
+              <input type="radio" name="chart" value="bars" checked={chart === "bars"} onChange={() => chooseChart("bars")} />
             </label>
             <label><ChartPie size={17} aria-hidden="true" />
               <span><strong>Круговая</strong><small>Кольца вложенности</small></span>
@@ -209,6 +259,10 @@ export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseE
             <label><Gauge size={17} aria-hidden="true" />
               <span><strong>Обычная</strong><small>Параллельная запись при полном обходе</small></span>
               <input type="radio" name="scan-load" value="normal" checked={scanLoad === "normal"} onChange={() => chooseScanLoad("normal")} />
+            </label>
+            <label><Gauge size={17} aria-hidden="true" />
+              <span><strong>Авто</strong><small>Бережная для HDD, обычная для SSD и неизвестных дисков</small></span>
+              <input type="radio" name="scan-load" value="adaptive" checked={scanLoad === "adaptive"} onChange={() => chooseScanLoad("adaptive")} />
             </label>
             <label><Gauge size={17} aria-hidden="true" />
               <span><strong>Бережная</strong><small>Один поток с пониженным приоритетом</small></span>

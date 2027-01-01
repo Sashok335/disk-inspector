@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import {
-  Code2, Eye, Pin, Star, Brush, Copy, Clipboard, FileSearch, Activity, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
+  PanelsTopLeft, PanelLeft, Code2, Eye, Pin, Star, Brush, Copy, Clipboard, FileSearch, Activity, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, ChevronDown, ChevronRight, Clock3, File,
   Folder, FolderOpen, Gamepad2, Gauge, GitCompareArrows, HardDrive, Info, ListPlus, RefreshCw, ScanLine, Search,
   Settings, ShieldCheck, Trash2, X,
 } from "lucide-react";
@@ -41,7 +41,9 @@ import {
 } from "./applications-data";
 import { useApplications, type Notice } from "./useApplications";
 import "@fontsource-variable/manrope";
+import { Commands, Exclusions, Overview, RankedMap, ScanQueue, savedExclusions } from "./Workspace";
 import "./styles.css";
+import "./workspace.css";
 
 const initialLimit = 120;
 const pageLimit = 600;
@@ -54,7 +56,7 @@ function favoritesFromSettings(): string[] {
 }
 const quickCategories = ["cache", "installers", "archives"];
 const demoRoot = demoFolder(demoScan.rootId, "", null, initialLimit);
-type Tab = "dev" | "review" | "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
+type Tab = "overview" | "dev" | "review" | "disk" | "apps" | "comparison" | "cleanup" | "journal" | "settings" | "search" | "games";
 type ResultsTab = "dev" | "review" | "search" | "comparison";
 type FolderStep = { scanId: number; folderId: number };
 type FolderTrail = { back: FolderStep[]; forward: FolderStep[] };
@@ -64,7 +66,7 @@ const subscribeToViewport = (notify: () => void) => {
   return () => compactViewport.removeEventListener("change", notify);
 };
 const tabLabels: Record<Tab, string> = {
-  dev: "Разработка", review: "Рекомендации", disk: "Хранилище", apps: "Приложения", comparison: "Сравнение", cleanup: "Очистка",
+  overview: "Мои диски", dev: "Разработка", review: "Рекомендации", disk: "Хранилище", apps: "Приложения", comparison: "Сравнение", cleanup: "Очистка",
   journal: "Журнал очистки", settings: "Настройки", search: "Поиск по дискам", games: "Игры",
 };
 
@@ -149,8 +151,28 @@ function App() {
     const newEntries = entries.map((entry) => ({ ...entry, id: ++journalId.current })).reverse();
     setDemoJournal((previous) => [...newEntries, ...previous]);
   });
-  const [tab, setTab] = useState<Tab>("disk");
-  const currentTab = useRef<Tab>("disk");
+  const [tab, setTab] = useState<Tab>(desktop ? "overview" : "disk");
+  const currentTab = useRef<Tab>(tab);
+  const [pendingScans, setPendingScans] = useState<string[]>([]);
+  const [scanErrors, setScanErrors] = useState<string[]>([]);
+  const [exclusions, setExclusions] = useState(savedExclusions);
+  const [commands, setCommands] = useState(false);
+  const [folded, setFolded] = useState(()=>{
+    try { return localStorage.getItem("disk-inspector.folded")==="yes"; } catch { return false; }
+  });
+  function toggleSidebar() {
+    setFolded(!folded);
+    try { localStorage.setItem("disk-inspector.folded",folded?"no":"yes"); } catch { /* Session only */ }
+  }
+  useEffect(()=>{
+    function shortcut(e:KeyboardEvent) {
+      if (!(e.ctrlKey || e.metaKey) || e.code!=="KeyK" || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      if (!document.querySelector("dialog[open]")) { setMenu(null); setCommands(true); }
+    }
+    window.addEventListener("keydown",shortcut);
+    return ()=>window.removeEventListener("keydown",shortcut);
+  },[]);
   const [openedResults, setOpenedResults] = useState<Partial<Record<ResultsTab, boolean>>>({});
   const [reportBack, setReportBack] = useState<ResultsTab | null>(null);
   const reportReturnButton = useRef<HTMLButtonElement>(null);
@@ -417,18 +439,18 @@ function App() {
     catch (error) { if (reportError) setNotice({ text: message(error), error: true }); }
   }
 
-  async function startScan(path: string, fromMap = false) {
+  async function startScan(path: string, fromMap = false, queued = false) {
     if (!desktop) {
       setNotice({ text: "Сканирование доступно в приложении Disk Inspector. Здесь открыта демонстрация." });
       return;
     }
     if (scanInFlight.current || clearInFlight.current) return;
     scanInFlight.current = true;
-    const job = new ScanSession(path);
-    setSession(job);
     setNotice(null);
     const previous = activeReport && pathKey(reportSource(activeReport)) === pathKey(path)
       ? activeReport : recentReport(history, path);
+    const job = new ScanSession(path, previous);
+    setSession(job);
     const switched = !fromMap && (previous?.id !== activeReport?.id || pathKey(targetPath) !== pathKey(path));
     const priorTarget = target.current;
     if (switched) showScan(previous, path, true);
@@ -440,7 +462,8 @@ function App() {
       setFolderTrail(folderTrail);
     }
     try {
-      const result = await api.scan(path, job.id, job.update, appearance.scanLoad === "gentle", appearance.incremental);
+      const result = await api.scan(path, job.id, job.update, appearance.scanLoad === "gentle", appearance.incremental,
+        appearance.scanLoad === "adaptive", exclusions);
       if (result) {
         setLastRun(result);
         const stillFollowing = (target.current === scanView
@@ -467,7 +490,8 @@ function App() {
       }
     } catch (error) {
       restoreOnAbort();
-      setNotice({ text: message(error), error: true });
+      if (queued) setScanErrors(errors=>[...errors,path+" · "+message(error)]);
+      else setNotice({ text: message(error), error: true });
     } finally {
       scanInFlight.current = false;
       job.finish();
@@ -495,13 +519,31 @@ function App() {
     catch {setNotice({text:"Не удалось сохранить избранное.",error:true});}
   }
 
-  const dropped = useEffectEvent((paths:string[])=>{
-    if (document.querySelector("dialog[open]")) return;
+  function enqueue(paths:string[]) {
+    if (!paths.length) return;
     navigate("disk");
-    if (paths.length!==1 || busy || finding || loadingStorage || clearingHistory || queue.busy || picking) {
-      setNotice({text:paths.length!==1?"Перетащи одну папку.":"Дождись завершения текущей операции."});return;
-    }
-    void startScan(paths[0]);
+    if (!desktop) { void startScan(paths[0]); return; }
+    setPendingScans(current=>{
+      const seen = new Set([...current,scanningPath ?? ""].map(pathKey));
+      const next = [...current];
+      for (const path of paths) {
+        if (!seen.has(pathKey(path))) next.push(path);
+        seen.add(pathKey(path));
+      }
+      return next;
+    });
+  }
+  const runNext = useEffectEvent(()=>{
+    if (scanInFlight.current || clearInFlight.current || !pendingScans.length) return;
+    setPendingScans(paths=>paths.slice(1));
+    void startScan(pendingScans[0], false, true);
+  });
+  useEffect(()=>{
+    if (!busy && !finding && !loadingStorage && !clearingHistory && !queue.busy && !picking && !healthVolume && pendingScans.length) runNext();
+  },[pendingScans,busy,finding,loadingStorage,clearingHistory,queue.busy,picking,healthVolume]);
+
+  const dropped = useEffectEvent((paths:string[])=>{
+    if (!document.querySelector("dialog[open]")) enqueue(paths);
   });
   useEffect(()=>{
     if (!desktop) return;
@@ -545,14 +587,15 @@ function App() {
 
   async function chooseFolder() {
     if (!desktop) {
+      navigate("disk");
       setNotice({ text: "Выбор папки доступен в приложении Disk Inspector." });
       return;
     }
-    if (picking || busy || clearInFlight.current) return;
+    if (picking || clearInFlight.current) return;
     setPicking(true);
     try {
-      const path = await api.pickFolder();
-      if (typeof path === "string") await startScan(path);
+      const paths = await api.pickFolders();
+      if (paths) enqueue(paths);
     } catch (error) {
       setNotice({ text: message(error), error: true });
     } finally {
@@ -685,7 +728,7 @@ function App() {
   const scanLabel = !targetPath ? "Выбрать папку"
     : capacity && /^[A-Z]:[\\/]*$/i.test(capacity.path) ? `Сканировать ${driveLabel(capacity.path)}`
     : activeReport ? "Пересканировать папку" : "Сканировать папку";
-  const scanActions = session ? <ScanControls session={session}/> : <>
+  const scanActions = session ? <ScanControls session={session} queued={pendingScans.length>0}/> : <>
     <button type="button" className="button primary" disabled={finding || picking || loadingStorage}
       title={targetPath || undefined} onClick={scanSelectedPath}>
       {targetPath ? <ScanLine size={17} aria-hidden="true" /> : <FolderOpen size={16} aria-hidden="true" />} {scanLabel}
@@ -868,14 +911,28 @@ function App() {
     ];
   }
   const updateReady = updates.release?.available && updates.release.ready;
-  const updateBlocked = !!preview || pinning || finding || busy || application.measuring || application.uninstalling !== null || updates.action === "rename"
+  const updateBlocked = commands || pendingScans.length>0 || !!preview || pinning || finding || busy || application.measuring || application.uninstalling !== null || updates.action === "rename"
     || queue.busy || picking || clearingHistory || showingDrawer || healthVolume !== null || cleanupTarget !== null;
 
+  const scanJobs = (session || pendingScans.length>0 || scanErrors.length>0) && <ScanQueue
+    paths={pendingScans} change={setPendingScans} add={()=>void chooseFolder()} failures={scanErrors} dismiss={()=>setScanErrors([])} />;
+  const foldLabel = folded ? "Развернуть меню" : "Свернуть меню";
   return (
-    <div className="app">
+    <div className={folded ? "app folded" : "app"}>
+      {commands && <Commands close={()=>setCommands(false)} actions={[
+        {name:"Сканировать папки",run:()=>void chooseFolder()},
+        ...(Object.keys(tabLabels) as Tab[]).map(key=>({name:tabLabels[key],run:()=> {
+          if (key==="review" && activeReport) review(activeReport); else navigate(key);
+        }})),
+        ...drives.map(d=>({name:"Открыть "+d.label+" · "+d.path,run:()=>{navigate("disk");chooseDrive(d);}})),
+        {name:foldLabel,run:toggleSidebar},
+        ...(["treemap","sunburst","bars"] as const).map((style,i)=>({name:"Карта · "+["Блоки","Круговая","Полосы"][i],
+          run:()=>{appearance.chooseChart(style);navigate("disk");}})),
+      ]}/>}
       <header className="titlebar">
         <Brand compact />
         <div className="toolbar-route">
+          <button type="button" className="icon-button fold-toggle" aria-label={foldLabel} title={foldLabel} onClick={toggleSidebar}><PanelLeft size={17}/></button>
           <strong>{tabLabels[tab]}</strong>
         </div>
         {(tab !== "settings" || updateReady) && <div className="title-actions">
@@ -906,32 +963,37 @@ function App() {
         <aside className="sidebar" aria-label="Навигация">
           <div className={tab === "disk" && (activeReport || history.length) ? "side-content with-drives" : "side-content"}>
             <Brand />
+            <button type="button" className="command-open" aria-label="Быстрые команды" title="Быстрые команды (Ctrl+K)"
+              aria-keyshortcuts="Control+k" onClick={()=>setCommands(true)}><Search size={16}/>Команды<kbd>Ctrl K</kbd></button>
             <nav className="sections" aria-label="Разделы">
-              <button type="button" aria-current={tab === "disk" ? "page" : undefined} onClick={() => navigate("disk")}>
+              <button type="button" title={tabLabels.overview} aria-current={tab === "overview" ? "page" : undefined} onClick={()=>navigate("overview")}>
+                <PanelsTopLeft size={17}/> Мои диски
+              </button>
+              <button type="button" title={tabLabels.disk} aria-current={tab === "disk" ? "page" : undefined} onClick={() => navigate("disk")}>
                 <HardDrive size={17} /> Хранилище
               </button>
-              <button type="button" aria-current={tab === "apps" ? "page" : undefined} onClick={() => navigate("apps")}>
+              <button type="button" title={tabLabels.apps} aria-current={tab === "apps" ? "page" : undefined} onClick={() => navigate("apps")}>
                 <Box size={17} /> Приложения
               </button>
-              <button type="button" aria-current={tab === "comparison" ? "page" : undefined} onClick={() => navigate("comparison")}>
+              <button type="button" title={tabLabels.comparison} aria-current={tab === "comparison" ? "page" : undefined} onClick={() => navigate("comparison")}>
                 <GitCompareArrows size={17} /> Сравнение
               </button>
-              <button type="button" aria-current={tab === "review" ? "page" : undefined} onClick={() => {
+              <button type="button" title={tabLabels.review} aria-current={tab === "review" ? "page" : undefined} onClick={() => {
                 if (activeReport && (!reviewTarget || tab === "disk" && activeReport.id !== reviewTarget.report.id)) review(activeReport); else navigate("review");
               }}><Brush size={17} /> Рекомендации{finding && <span className="scan-spinner" />}</button>
-              <button type="button" aria-current={tab === "cleanup" || tab === "journal" ? "page" : undefined} onClick={() => navigate("cleanup")}>
+              <button type="button" title={tabLabels.cleanup} aria-current={tab === "cleanup" || tab === "journal" ? "page" : undefined} onClick={() => navigate("cleanup")}>
                 <Trash2 size={17} /> Очистка{queue.files.length > 0 && <span className="nav-count">{count(queue.files.length)}</span>}
               </button>
-              <button type="button" aria-current={tab === "search" ? "page" : undefined} onClick={() => navigate("search")}>
+              <button type="button" title={tabLabels.search} aria-current={tab === "search" ? "page" : undefined} onClick={() => navigate("search")}>
                 <Search size={17} /> Поиск
               </button>
-              <button type="button" aria-current={tab === "games" ? "page" : undefined} onClick={() => navigate("games")}>
+              <button type="button" title={tabLabels.games} aria-current={tab === "games" ? "page" : undefined} onClick={() => navigate("games")}>
                 <Gamepad2 size={17} /> Игры
               </button>
-              <button type="button" aria-current={tab === "dev" ? "page" : undefined} onClick={() => navigate("dev")}>
+              <button type="button" title={tabLabels.dev} aria-current={tab === "dev" ? "page" : undefined} onClick={() => navigate("dev")}>
                 <Code2 size={17} /> Разработка
               </button>
-              <button type="button" aria-current={tab === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>
+              <button type="button" title={tabLabels.settings} aria-current={tab === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>
                 <Settings size={17} /> Настройки
               </button>
             </nav>
@@ -990,8 +1052,15 @@ function App() {
           <ScanComparison key={pairKey} refresh={sampleRevision} activeScan={scan} history={desktop ? history : demoHistory}
             onOpen={openResult} identify={(path) => findOwner(ownership, path)?.app.name} />
         </div>}
-        {tab === "settings" ? (
+        {tab === "overview" ? (
+          <Overview drives={drives} history={knownReports} loading={loadingStorage || refreshingDrives}
+            open={drive=>{navigate("disk");chooseDrive(drive);}} show={report=>{navigate("disk");showScan(report);}}
+            refresh={()=>void refreshDrives()} health={isWindows ? setHealthVolume : undefined} scan={enqueue} pick={()=>void chooseFolder()}>
+            {noticePanel}{scanJobs}
+          </Overview>
+        ) : tab === "settings" ? (
           <Appearance {...appearance} updatesPanel={desktop && <UpdatesPanel state={updates} blocked={updateBlocked} queued={queue.files.length} />}>
+            {desktop && <Exclusions paths={exclusions} change={setExclusions}/>}
             {desktop && <section className="panel settings-history">
               <div><h2>История сканов</h2>
                 <p className="quiet">{history.length ? `Отчётов сохранено: ${count(history.length)}` : "Сохранённых отчётов нет."}</p>
@@ -1040,6 +1109,7 @@ function App() {
             <IconButton label="Скрыть сообщение об отчёте" onClick={() => setBackgroundScanId(null)}><X size={15} /></IconButton>
           </div>}
           {session && <ScanMonitor session={session} live={live} radial={appearance.chart==="sunburst"}/>}
+          {scanJobs}
           {!activeReport ? <>
             <section className="panel storage-start">
               {driveList}
@@ -1059,7 +1129,7 @@ function App() {
             compare={()=>{setPairKey(n=>n+1); navigate("comparison");}}/>}
           {compact && largestFolders}
 
-          <section className="panel map-panel" hidden={live}>
+          <section className="panel map-panel" data-large={appearance.large} hidden={live}>
             <div className="panel-heading map-heading">
               <div className="map-heading-start">
                 <div className="folder-arrows" role="group" aria-label="Навигация по папкам">
@@ -1087,6 +1157,9 @@ function App() {
                 </div>
               </div>
               {mapFolderPath && <div className="map-actions">
+                <select aria-label="Вид карты" value={appearance.chart} onChange={event=>appearance.chooseChart(event.target.value as typeof appearance.chart)}>
+                  <option value="treemap">Блоки</option><option value="sunburst">Круговая</option><option value="bars">Полосы</option>
+                </select>
                 <button className="icon-button favorite" type="button" aria-pressed={favorite(mapFolderPath)}
                   title={favorite(mapFolderPath)?"Убрать из избранного":"В избранное"} aria-label={favorite(mapFolderPath)?"Убрать из избранного":"В избранное"}
                   onClick={()=>toggleFavorite(mapFolderPath)}><Star size={16}/></button>
@@ -1096,11 +1169,14 @@ function App() {
                 </button>
               </div>}
             </div>
-            {unfiltered ? appearance.chart === "sunburst"
+            {unfiltered ? <div className="map-stage" key={mapKey+appearance.chart}>
+              {appearance.chart === "bars"
+              ? <RankedMap items={unfiltered.items} total={unfiltered.folder.bytes} selected={selected?.id} onMenu={context} onOpen={openEntry}/>
+              : appearance.chart === "sunburst"
               ? <SunburstMap key={mapKey} scanId={scan.id} folder={unfiltered.folder} demo={demo}
                 selected={selected?.id} onMenu={context} onOpen={openRingEntry} />
               : <Treemap items={reportReady && !filtering ? view.items : unfiltered.items} selected={selected?.id} onMenu={context} onOpen={openEntry}
-                totalBytes={unfiltered.folder.bytes} empty="Здесь нет объектов с ненулевым размером" />
+                totalBytes={unfiltered.folder.bytes} empty="Здесь нет объектов с ненулевым размером" />}</div>
               : mapLoad?.error ? <div className="tool-empty" role="alert">
                 <p className="error-text">Карта папки недоступна</p>
                 <p>{mapLoad.error}</p>

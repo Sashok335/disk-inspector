@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { ArrowUpRight, CirclePause, Pause, Play, Square } from "lucide-react";
-import { api, count, size, type Progress } from "./data";
+import { api, count, size, type Progress, type Scan } from "./data";
 import { LiveMap } from "./Insights";
 
 type State = {
@@ -23,7 +23,12 @@ export class ScanSession {
   private listeners = new Set<() => void>();
   private done = false;
 
-  constructor(path: string) {
+  private visible = () => {
+    if (!document.hidden) this.patch({});
+  };
+
+  constructor(path: string, readonly previous: Scan | null) {
+    document.addEventListener("visibilitychange", this.visible);
     this.path = path;
     this.label = path.split(/[\\/]+/).filter(Boolean).at(-1) || path;
   }
@@ -36,11 +41,12 @@ export class ScanSession {
   private patch(change: Partial<State>) {
     if (this.done) return;
     this.state = {...this.state, ...change};
+    if (document.hidden) return;
     for (const listener of this.listeners) listener();
   }
 
   update = (progress: Progress) => this.patch({progress});
-  finish() { this.done = true; }
+  finish() { this.done = true; document.removeEventListener("visibilitychange", this.visible); }
 
   async toggle() {
     if (this.state.pending || this.state.stopping || this.state.progress?.saving) return;
@@ -68,7 +74,7 @@ function status({stopping, paused, progress}: State) {
   return progress ? "Сканирую" : "Подготовка";
 }
 
-export function ScanControls({session}: {session: ScanSession}) {
+export function ScanControls({session, queued}: {session: ScanSession; queued: boolean}) {
   const {pending, paused, stopping, progress} = useSyncExternalStore(session.subscribe, session.snapshot);
   return <div className="scan-controls" role="group" aria-label="Управление сканированием">
     <button className={paused ? "button primary" : "button secondary"} type="button" onClick={()=>void session.toggle()}
@@ -76,7 +82,7 @@ export function ScanControls({session}: {session: ScanSession}) {
       {paused ? <Play size={15}/> : <Pause size={15}/>}{paused ? "Продолжить" : "Пауза"}
     </button>
     <button className="button secondary" type="button" disabled={stopping} onClick={()=>void session.cancel()}>
-      <Square size={14}/>{stopping ? "Останавливаю…" : "Остановить"}
+      <Square size={14}/>{stopping ? "Останавливаю…" : queued ? "Пропустить" : "Остановить"}
     </button>
   </div>;
 }
@@ -98,6 +104,9 @@ const elapsed = (ms: number) => {
 export function ScanMonitor({session, live, radial}: {session: ScanSession; live: boolean; radial: boolean}) {
   const state = useSyncExternalStore(session.subscribe, session.snapshot);
   const {progress: p, paused, stopping, error} = state;
+  const previous = session.previous;
+  const remaining = previous && p && p.elapsedMs >= 1500 && p.files > 0 && !p.saving && !stopping
+    ? (previous.files + previous.folders - p.files - p.folders) * p.elapsedMs / (p.files + p.folders) : 0;
   const speed = p && p.elapsedMs >= 100 ? count(Math.round(1000 * (p.files + p.folders) / p.elapsedMs)) : "—";
   return <>
     <section className="panel scan-monitor" aria-label="Ход сканирования">
@@ -105,6 +114,9 @@ export function ScanMonitor({session, live, radial}: {session: ScanSession; live
         {paused && !stopping ? <CirclePause size={19} aria-hidden="true"/> : <span className="scan-spinner" aria-hidden="true"/>}
         <h2 role="status">{status(state)}</h2>
         <span className="monitor-root" title={session.path}>{session.label}</span>
+        {remaining >= 1000 && <span className="scan-estimate" title="Оценка по числу объектов в прошлом отчёте и текущей скорости">
+          Осталось ≈ {elapsed(remaining)}
+        </span>}
         <span className="monitor-clock" title="Время работы без пауз">{elapsed(p?.elapsedMs ?? 0)}</span>
       </div>
       <dl>

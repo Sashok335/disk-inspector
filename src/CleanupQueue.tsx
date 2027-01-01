@@ -202,6 +202,7 @@ export function CleanupQueue({ queue, notice, identify, protectedBy, onBrowse, o
         <div className="dialog-header"><div className="dialog-icon"><ListPlus size={20} /></div></div>
         <h2 id="batch-confirm-heading">Переместить файлы в Корзину?</h2>
         <p>Файлов в списке: {count(files.length)}. Объём по отчётам: {size(bytes)}.</p>
+        {desktop && <p>Альфа использует собственный список защищённых папок. Проверь его в настройках перед очисткой.</p>}
         <p>Файлы можно восстановить из Корзины Windows. Место освободится после её очистки.</p>
         <div className="dialog-actions">
           <button type="button" className="button secondary" autoFocus onClick={() => confirm.current?.close()}>Отмена</button>

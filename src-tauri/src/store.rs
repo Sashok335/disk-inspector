@@ -55,6 +55,19 @@ pub fn initialize(path: &Path) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS entry_children ON entries(scan_id, parent_id, bytes DESC);
         CREATE INDEX IF NOT EXISTS entry_categories ON entries(scan_id, category, bytes DESC);
         CREATE INDEX IF NOT EXISTS entry_paths ON entries(scan_id, path COLLATE NOCASE);
+        CREATE TABLE IF NOT EXISTS scan_issues (
+            scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+            reason TEXT NOT NULL,
+            total INTEGER NOT NULL,
+            PRIMARY KEY(scan_id,reason)
+        );
+        CREATE TABLE IF NOT EXISTS scan_issue_paths (
+            scan_id INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            path TEXT NOT NULL,
+            PRIMARY KEY(scan_id,reason,path),
+            FOREIGN KEY(scan_id,reason) REFERENCES scan_issues(scan_id,reason) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS totals (
             scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
             category TEXT NOT NULL,

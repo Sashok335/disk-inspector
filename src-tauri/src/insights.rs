@@ -170,7 +170,7 @@ pub fn projects(database: &Path, scan: i64) -> Result<Vec<Project>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, sync::atomic::AtomicBool};
+    use std::fs;
     #[test]
     fn sample_retention_pins_and_project_boundaries() {
         let base = std::env::temp_dir().join(format!("di-insights-{}", std::process::id()));
@@ -185,7 +185,7 @@ mod tests {
         fs::write(root.join("test.csproj"), []).unwrap();
         store::initialize(&db).unwrap();
         let run = || {
-            crate::scan::run(&db, &root, &AtomicBool::new(false), false, |_| {})
+            crate::scan::run(&db, &root, &crate::scan::Control::new(false), false, |_| {})
                 .unwrap()
                 .unwrap()
         };

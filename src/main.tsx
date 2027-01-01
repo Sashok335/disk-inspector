@@ -11,10 +11,12 @@ import {
   api, categories, classification, count, demoCategories, demoDrive, demoFolder, demoFolderAt, demoHistory, demoReportFolder, demoScan,
   desktop, driveLabel, pathKey, recentReport, reportSource, scanDate, size, type CategoryTotal, type Drive, type Entry, type FolderView,
   type JournalEntry, type LibraryGame,
-  type Progress, type Scan,
+  type Scan,
 } from "./data";
 import { listen } from "@tauri-apps/api/event";
-import { LiveMap, Growth } from "./Insights";
+import { Growth } from "./Insights";
+import { ScanIssues } from "./ScanIssues";
+import { ScanSession, ScanMonitor, ScanControls, ScanShortcut } from "./ScanMonitor";
 import { Developer } from "./Developer";
 import { Preview, previewType } from "./Preview";
 import { EntryMenu, type EntryMenuTarget } from "./EntryMenu";
@@ -132,10 +134,9 @@ function App() {
   const [searchKey, setSearchKey] = useState("");
   const [category, setCategory] = useState<string | null>(null);
   const [limit, setLimit] = useState(initialLimit);
-  const [scanningPath, setScanningPath] = useState<string | null>(null);
+  const [session, setSession] = useState<ScanSession | null>(null);
+  const scanningPath = session?.path ?? null;
   const [backgroundScanId, setBackgroundScanId] = useState<number | null>(null);
-  const [cancelling, setCancelling] = useState(false);
-  const [progress, setProgress] = useState<Progress | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [cleanupTarget, setCleanupTarget] = useState<{ entry: Entry; scanId: number; owner?: string; queueToken?: string } | null>(null);
   const [recycled, setRecycled] = useState<Set<string>>(() => new Set());
@@ -423,18 +424,23 @@ function App() {
     }
     if (scanInFlight.current || clearInFlight.current) return;
     scanInFlight.current = true;
-    setScanningPath(path);
-    setProgress(null);
+    const job = new ScanSession(path);
+    setSession(job);
     setNotice(null);
     const previous = activeReport && pathKey(reportSource(activeReport)) === pathKey(path)
       ? activeReport : recentReport(history, path);
-    if (!fromMap && ((previous && previous.id !== activeReport?.id) || (!activeReport && pathKey(targetPath) !== pathKey(path)))) {
-      showScan(previous, path, true);
-    }
+    const switched = !fromMap && (previous?.id !== activeReport?.id || pathKey(targetPath) !== pathKey(path));
+    const priorTarget = target.current;
+    if (switched) showScan(previous, path, true);
     const scanView = target.current;
     const visit = folderVisit.current;
+    function restoreOnAbort() {
+      if (!switched || target.current !== scanView || folderVisit.current !== visit) return;
+      showScan(activeReport, priorTarget.path, priorTarget.followLatest, {id: folderId});
+      setFolderTrail(folderTrail);
+    }
     try {
-      const result = await api.scan(path, setProgress, appearance.scanLoad === "gentle", appearance.incremental);
+      const result = await api.scan(path, job.id, job.update, appearance.scanLoad === "gentle", appearance.incremental);
       if (result) {
         setLastRun(result);
         const stillFollowing = (target.current === scanView
@@ -456,14 +462,16 @@ function App() {
         }
         void refreshDrives(false);
       } else {
+        restoreOnAbort();
         setNotice({ text: `Сканирование остановлено · ${path}` });
       }
     } catch (error) {
+      restoreOnAbort();
       setNotice({ text: message(error), error: true });
     } finally {
       scanInFlight.current = false;
-      setScanningPath(null);
-      setCancelling(false);
+      job.finish();
+      setSession(null);
     }
   }
 
@@ -549,16 +557,6 @@ function App() {
       setNotice({ text: message(error), error: true });
     } finally {
       setPicking(false);
-    }
-  }
-
-  async function cancel() {
-    setCancelling(true);
-    try {
-      await api.cancel();
-    } catch (error) {
-      setCancelling(false);
-      setNotice({ text: message(error), error: true });
     }
   }
 
@@ -677,7 +675,7 @@ function App() {
   }).sort((a, b) => b.path.length - a.path.length)[0];
   const isWindows = navigator.userAgent.includes("Windows") || !desktop;
   const scanningSelected = scanningPath !== null && pathKey(scanningPath) === pathKey(targetPath);
-  const live = !!(scanningPath && progress?.largest?.length && (scanningSelected || pathKey(scanningPath)===pathKey(mapFolderPath ?? "")));
+  const live = !!(scanningPath && (scanningSelected || pathKey(scanningPath)===pathKey(mapFolderPath ?? "")));
   const prior = knownReports.find(r=>r.root===scan.root && r.id<scan.id);
   const summaryReport = activeReport && (lastRun?.id === activeReport.id ? lastRun : activeReport);
   const duration = summaryReport?.durationMs ?? 0;
@@ -687,13 +685,11 @@ function App() {
   const scanLabel = !targetPath ? "Выбрать папку"
     : capacity && /^[A-Z]:[\\/]*$/i.test(capacity.path) ? `Сканировать ${driveLabel(capacity.path)}`
     : activeReport ? "Пересканировать папку" : "Сканировать папку";
-  const scanActions = <>
-    {busy ? <button type="button" className="button primary" onClick={() => void cancel()} disabled={cancelling}>
-      <X size={16} aria-hidden="true" /> {cancelling ? "Останавливаю…" : "Остановить"}
-    </button> : <button type="button" className="button primary" disabled={finding || picking || loadingStorage}
+  const scanActions = session ? <ScanControls session={session}/> : <>
+    <button type="button" className="button primary" disabled={finding || picking || loadingStorage}
       title={targetPath || undefined} onClick={scanSelectedPath}>
       {targetPath ? <ScanLine size={17} aria-hidden="true" /> : <FolderOpen size={16} aria-hidden="true" />} {scanLabel}
-    </button>}
+    </button>
     {targetPath && <button type="button" className="button secondary" onClick={() => void chooseFolder()}
       disabled={finding || busy || picking || loadingStorage}><FolderOpen size={16} aria-hidden="true" /> Выбрать папку</button>}
   </>;
@@ -888,7 +884,7 @@ function App() {
             onClick={() => updateReady ? updates.showPrompt() : navigate("settings")}><ArrowDownToLine size={15} aria-hidden="true" />
             {updates.release?.available ? `Обновление ${updates.release.latest}` : "Обновление не установилось"}</button>}
           {tab !== "settings" && <><span className={showingDemo ? "state-pill demo" : "state-pill"}>
-            <i aria-hidden="true" />{showingDemo ? "Демо-данные" : "Локальные данные"}
+            <i aria-hidden="true" />{showingDemo ? "Демо-данные" : "2.0 · Альфа"}
           </span>
           {tab === "apps" ? (
             application.measuring ? (
@@ -902,7 +898,7 @@ function App() {
                 <Gauge size={17} /> Измерить размеры
               </button>
             )
-          ) : tab === "disk" && activeReport ? scanActions : null}</>}
+          ) : tab === "disk" && (session || activeReport) ? scanActions : null}</>}
         </div>}
       </header>
 
@@ -939,6 +935,7 @@ function App() {
                 <Settings size={17} /> Настройки
               </button>
             </nav>
+            {tab !== "disk" && session && <ScanShortcut session={session} open={()=>navigate("disk")}/>}
             {tab === "disk" && <>
             {activeReport && driveList}
             {favorites.length>0 && <details className="scan-history" open>
@@ -1031,7 +1028,7 @@ function App() {
           </button>}
           <div className="page-heading storage-heading">
             <h1>Обзор хранилища</h1>
-            {activeReport && !demo && <span className="scan-date"><Clock3 size={14} />{scanDate(scan.createdAt)}</span>}
+            {activeReport && !demo && !live && <span className="scan-date"><Clock3 size={14} />{scanDate(scan.createdAt)}</span>}
           </div>
 
           {!showingDrawer && noticePanel}
@@ -1042,28 +1039,21 @@ function App() {
             }}>Открыть отчёт <ArrowUpRight size={14} /></button>
             <IconButton label="Скрыть сообщение об отчёте" onClick={() => setBackgroundScanId(null)}><X size={15} /></IconButton>
           </div>}
-          {busy && (
-            <div className="scan-progress" role="status" aria-live="polite">
-              <span className="scan-spinner" aria-hidden="true" />
-              <div><strong>{cancelling ? "Останавливаю сканирование" : `Сканирую ${scanningPath}`}</strong>
-                <small title={progress?.currentPath}>{progress?.currentPath || (cancelling ? scanningPath : "Открываю папку…")}</small></div>
-              {progress && <span className="progress-stats">{count(progress.files)} файлов · {size(progress.bytes)}</span>}
-            </div>
-          )}
-
-          {live && progress && <LiveMap progress={progress} radial={appearance.chart==="sunburst"} path={scanningPath!}/>}
+          {session && <ScanMonitor session={session} live={live} radial={appearance.chart==="sunburst"}/>}
           {!activeReport ? <>
             <section className="panel storage-start">
               {driveList}
-              {desktop && !loadingStorage && <p className="start-tip">Выбери диск или перетащи сюда папку. После скана открой крупный блок на карте или перейди в «Рекомендации».</p>}
-              <div className="start-actions">
+              {desktop && !session && !loadingStorage && <p className="start-tip">Выбери диск или перетащи сюда папку. У альфы отдельный профиль. Перед очисткой проверь защищённые папки в настройках.</p>}
+              {!session && <div className="start-actions">
                 {!loadingStorage && targetPath && !capacity && <span className="start-target" title={targetPath}>{targetPath}</span>}
                 <div>{scanActions}</div>
-              </div>
+              </div>}
             </section>
             <StorageOverview scan={null} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
           </> : <>
+          {live && <h2 className="previous-scan">Предыдущий отчёт · {scanDate(scan.createdAt)}</h2>}
           <StorageOverview scan={summaryReport} total={volumeTotal} free={volumeFree} elapsed={elapsed} />
+          {!live && scan.skipped > 0 && <ScanIssues key={scan.id+":"+sampleRevision} scan={scan}/>}
           {!live && prior && <Growth key={scan.id+":"+prior.id} scan={scan} before={prior}
             identify={path=>findOwner(ownership,path)?.app.name} open={openRingEntry}
             compare={()=>{setPairKey(n=>n+1); navigate("comparison");}}/>}

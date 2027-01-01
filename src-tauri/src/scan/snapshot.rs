@@ -97,18 +97,22 @@ impl<'db, 'rows> Writer<'db, 'rows> {
     }
 
     #[cfg(windows)]
+    pub fn candidate(&self, index: &super::incremental::Incremental, path: &std::path::Path, reference: Option<u64>) -> Option<super::incremental::Directory> {
+        index.candidate(self.db, self.previous?, path, reference)
+    }
+
+    #[cfg(windows)]
     pub fn position(&self) -> i64 { self.count }
 
     #[cfg(windows)]
     pub fn copy_subtree(&mut self, first: i64, end: i64, old_parent: i64, parent: i64,
-        cancelled: &std::sync::atomic::AtomicBool) -> rusqlite::Result<bool> {
-        use std::sync::atomic::Ordering;
+        control: &super::Control) -> rusqlite::Result<bool> {
         let previous = self.previous.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let count = end - first;
         if self.count == first && parent == old_parent {
             if let Some(rows) = self.existing.as_mut() {
                 for id in previous.root_id + first..previous.root_id + end {
-                    if id % 512 == 0 && cancelled.load(Ordering::Relaxed) { return Ok(false); }
+                    if id % 512 == 0 && !control.ready() { return Ok(false); }
                     if rows.next()?.map(|row| row.get::<_, i64>(0)).transpose()? != Some(id) {
                         return Err(rusqlite::Error::QueryReturnedNoRows);
                     }
@@ -130,7 +134,7 @@ impl<'db, 'rows> Writer<'db, 'rows> {
         let end = first + count;
         let mut start = first;
         while start < end {
-            if cancelled.load(Ordering::Relaxed) { return Ok(false); }
+            if !control.ready() { return Ok(false); }
             let next = (start + 8192).min(end);
             let copied = copy.execute(params![shifted, output.scan_id, first, output.root_id + parent, start, next, previous.id])?;
             if copied as i64 != next - start { return Err(rusqlite::Error::QueryReturnedNoRows); }

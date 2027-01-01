@@ -207,11 +207,11 @@ export function Appearance({ theme, systemPalette, chooseTheme, effects, chooseE
           <legend>Нагрузка сканирования</legend>
           <div className="settings-choice-row">
             <label><Gauge size={17} aria-hidden="true" />
-              <span><strong>Обычная</strong><small>Скорость по умолчанию</small></span>
+              <span><strong>Обычная</strong><small>Параллельная запись при полном обходе</small></span>
               <input type="radio" name="scan-load" value="normal" checked={scanLoad === "normal"} onChange={() => chooseScanLoad("normal")} />
             </label>
             <label><Gauge size={17} aria-hidden="true" />
-              <span><strong>Бережная</strong><small>Ниже приоритет в Windows</small></span>
+              <span><strong>Бережная</strong><small>Один поток с пониженным приоритетом</small></span>
               <input type="radio" name="scan-load" value="gentle" checked={scanLoad === "gentle"} onChange={() => chooseScanLoad("gentle")} />
             </label>
           </div>

@@ -85,6 +85,7 @@ export function FileCleanup({ entry, scanId, owner, queueToken, onDismiss, onRec
       <h2 id="file-cleanup-heading">{locked ? "Файл занят" : "Переместить файл в Корзину?"}</h2>
       <p className="cleanup-file-name">{entry.name}{owner && <span> · {owner}</span>}</p>
       <code className="cleanup-path">{prepared?.path ?? entry.path}</code>
+      {prepared && !locked && <p>Проверь путь. Защита папок из стабильной версии в альфу не переносится.</p>}
       {!prepared && !error && <p role="status">Проверяю файл…</p>}
       {locked && (
         <div className="cleanup-conflict" aria-live="polite">

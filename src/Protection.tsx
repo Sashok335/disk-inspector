@@ -54,6 +54,7 @@ export function ProtectionSettings({ protection, disabled }: { protection: Retur
       <button type="button" className="button secondary" disabled={busy || disabled}
         onClick={() => void protection.change(null, true)}><FolderPlus size={16} /> Добавить папку</button></div>
     <p className="protection-hint">Файлы внутри этих папок видны в отчётах. Очистка Disk Inspector пропускает их.</p>
+    {desktop && <p className="protection-hint">У альфа-версии свой список защиты. Папки из стабильной версии сюда не переносятся.</p>}
     {error && <p className="tool-empty error-text" role="alert">{error}</p>}
     {!folders.length && <p className="tool-empty quiet">{busy ? "Загружаю папки…" : "Защищённых папок пока нет"}</p>}
     <ul className="tool-list">

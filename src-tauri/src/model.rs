@@ -17,6 +17,9 @@ pub struct Progress {
     pub bytes: u64,
     pub skipped: u64,
     pub current_path: String,
+    pub elapsed_ms: u64,
+    pub parallel: bool,
+    pub saving: bool,
     pub largest: Vec<Entry>,
 }
 
@@ -45,6 +48,8 @@ pub struct Scan {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanTimings {
+    pub parallel: bool,
+    pub paused_ms: u64,
     pub index_ms: u64,
     pub commit_ms: u64,
     pub reused_folders: u64,

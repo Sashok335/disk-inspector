@@ -30,7 +30,7 @@ use std::{
 use tauri::{ipc::Channel, Manager, State};
 
 enum DiskOperation {
-    Scan(Arc<AtomicBool>),
+    Scan(Option<u32>, scan::Control),
     Benchmark(Arc<AtomicBool>),
     Duplicates(Arc<AtomicBool>),
     ClearHistory,
@@ -312,24 +312,24 @@ async fn scan_folder(
     engine: State<'_, Engine>,
     path: String,
     progress: Channel<Progress>,
+    request_id: Option<u32>,
     gentle: Option<bool>,
     incremental: Option<bool>,
 ) -> Result<Option<Scan>, String> {
     if path.trim().is_empty() {
         return Err("Выбери папку для сканирования.".into());
     }
-    let cancelled = Arc::new(AtomicBool::new(false));
+    let control = scan::Control::new(gentle.unwrap_or(false));
     {
         let mut current = engine.current.lock().map_err(|error| error.to_string())?;
         if current.is_some() {
             return Err("Дождись завершения текущей операции с диском.".into());
         }
-        *current = Some(DiskOperation::Scan(Arc::clone(&cancelled)));
+        *current = Some(DiskOperation::Scan(request_id, control.clone()));
     }
     let database = engine.database.clone();
     let result = background(move || {
-        let _priority = platform::ScanPriority::enter(gentle.unwrap_or(false));
-        scan::run(&database, Path::new(&path), &cancelled, incremental.unwrap_or(false), |update| {
+        scan::run(&database, Path::new(&path), &control, incremental.unwrap_or(false), |update| {
             let _ = progress.send(update);
         })
         .map_err(|error| error.to_string())
@@ -346,12 +346,24 @@ async fn scan_folder(
 }
 
 #[tauri::command]
-fn cancel_scan(engine: State<'_, Engine>) -> Result<(), String> {
+fn pause_scan(engine: State<'_, Engine>, request_id: Option<u32>, paused: bool) -> Result<bool, String> {
     let current = engine.current.lock().map_err(|error| error.to_string())?;
-    if let Some(DiskOperation::Scan(flag)) = current.as_ref() {
-        flag.store(true, Ordering::Relaxed);
+    Ok(matches!(current.as_ref(), Some(DiskOperation::Scan(id, control)) if *id == request_id && control.pause(paused)))
+}
+
+#[tauri::command]
+fn cancel_scan(engine: State<'_, Engine>, request_id: Option<u32>) -> Result<(), String> {
+    let current = engine.current.lock().map_err(|error| error.to_string())?;
+    if let Some(DiskOperation::Scan(id, control)) = current.as_ref() {
+        if request_id.is_none() || *id == request_id { control.cancel(); }
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn scan_issues(engine: State<'_, Engine>, scan_id: i64) -> Result<Vec<scan::issues::IssueDetail>, String> {
+    let database = engine.database.clone();
+    background(move || scan::issues::load(&database, scan_id).map_err(|error| error.to_string())).await
 }
 
 #[tauri::command]
@@ -801,6 +813,13 @@ fn main() {
                 responder.respond(response);
             });
         })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                if let Some(engine) = window.try_state::<Engine>() {
+                    let _ = cancel_scan(engine, None);
+                }
+            }
+        })
         .setup(|app| {
             let directory = if let Some(path) = std::env::var_os("DISK_INSPECTOR_PROFILE_DIR") {
                 let path = PathBuf::from(path);
@@ -867,7 +886,9 @@ fn main() {
             open_library_game,
             scan_folder,
             cancel_scan,
+            pause_scan,
             scan_categories,
+            scan_issues,
             folder_view,
             compare_scans,
             reveal_entry,

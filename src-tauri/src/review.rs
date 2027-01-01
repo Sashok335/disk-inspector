@@ -449,7 +449,7 @@ mod tests {
         store::initialize(&db).unwrap();
         cleanup_state::initialize(&cleanup).unwrap();
         let run = || {
-            scan::run(&db, &root, &AtomicBool::new(false), false, |_| {})
+            scan::run(&db, &root, &crate::scan::Control::new(false), false, |_| {})
                 .unwrap()
                 .unwrap()
         };
@@ -586,7 +586,7 @@ fn recycle_only_verified_duplicate() {
     let copy = root.join("DiskInspector-QA-copy.bin");
     fs::write(&keep, [1; 8192]).unwrap();
     fs::copy(&keep, &copy).unwrap();
-    let report = scan::run(&db, &root, &AtomicBool::new(false), false, |_| {})
+    let report = scan::run(&db, &root, &crate::scan::Control::new(false), false, |_| {})
         .unwrap()
         .unwrap();
     let result = duplicates(&db, report.id, None, 1, Arc::default(), |_| true).unwrap();

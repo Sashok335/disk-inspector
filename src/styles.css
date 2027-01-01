@@ -1089,3 +1089,48 @@ button.dev-item { padding: 12px 24px; border-top: 1px solid var(--line); gap: 12
   .usage-chart .review-select { max-width: 52%; }
   .dev-overview, .usage-chart { padding: 16px; }
 }
+
+/* Live scanning. Progress belongs to the active job, not the last stored scan. */
+.scan-controls, .monitor-heading, .monitor-path, .scan-shortcut { display: flex; align-items: center; gap: 10px; }
+.scan-controls { gap: 8px; }
+.scan-controls button:last-child:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+.scan-monitor { margin-bottom: 16px; padding: 18px 20px 14px; container-type: inline-size; }
+.monitor-heading { min-width: 0; }
+.monitor-heading h2 { font-size: 15px; font-weight: 700; }
+.monitor-heading svg, .scan-shortcut > svg:first-child { color: var(--accent); }
+.monitor-root, .monitor-path span, .scan-shortcut small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.monitor-root { color: var(--secondary); flex: 1; font-size: 14px; }
+.monitor-clock { white-space: nowrap; color: var(--secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.scan-monitor dl { margin: 18px 0; display: grid; grid-template-columns: 1.25fr repeat(4,1fr); gap: 12px; }
+.scan-monitor dt, .monitor-path { color: var(--muted); font-size: 12px; }
+.scan-monitor dd { margin: 3px 0 0; color: var(--text); font-weight: 640; font-size: clamp(18px,2.4cqw,26px);
+  font-variant-numeric: tabular-nums; white-space: nowrap; letter-spacing: -.025em; }
+.scan-monitor dl div:first-child dd { color: var(--accent); }
+.monitor-path { border-top: 1px solid var(--line); padding-top: 12px; }
+.monitor-path strong { font-weight: 600; color: var(--secondary); white-space: nowrap; }
+.monitor-path span { direction: rtl; text-align: left; }
+.previous-scan { margin: 22px 0 10px; font-size: 13px; font-weight: 600; color: var(--secondary); }
+.scan-shortcut { margin: 14px 0 0; padding: 10px; background: var(--surface); width: 100%; color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--radius); text-align: left; font-size: 13px; }
+.scan-shortcut:hover { background: var(--raised); border-color: var(--line-strong); }
+.scan-shortcut > span:nth-child(2) { flex: 1; min-width: 0; }
+.scan-shortcut small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+@container (max-width: 610px) {
+  .scan-monitor dl { display: flex; gap: 12px 18px; flex-wrap: wrap; }
+  .scan-monitor dl > div { flex: 1; }
+  .scan-monitor dd { font-size: 16px; }
+}
+@media (max-width: 940px) {
+  .title-actions:has(.scan-controls) .state-pill { display: none; }
+}
+
+.scan-issues { margin: 0 0 16px; font-size: 13px; }
+.scan-issues summary { cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 14px 18px; font-weight: 640; }
+.scan-issues summary:hover { background: var(--raised); border-radius: var(--radius); }
+.scan-issues summary svg { color: var(--accent); }
+.scan-issues summary span { margin-left: auto; font-variant-numeric: tabular-nums; }
+.scan-issues p { color: var(--secondary); padding: 0 18px 14px; line-height: 1.55; }
+.scan-issues[open] > summary svg:last-child, .issue-group[open] > summary svg { transform: rotate(90deg); }
+.issue-group { border-top: 1px solid var(--line); }
+.issue-group ul { max-height: 24vh; overflow-y: auto; padding: 0 18px 12px; list-style: none; user-select: text; }
+.issue-group code { display: block; font: 12px/1.6 var(--mono); overflow-wrap: anywhere; padding-block: 4px; }

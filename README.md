@@ -4,6 +4,8 @@
 
 <p align="center">Визуальный анализатор дисков и приложений для Windows</p>
 
+> В этой ветке развивается **2.0.0-alpha.1** с параллельной записью отчёта, паузой и объяснением пропусков. У альфы отдельный профиль. [Как проверить новую версию](docs/preview-2.0.md). Ссылки ниже ведут на стабильный выпуск 1.5.0.
+
 <p align="center">
   <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.5.0/Disk-Inspector-1.5.0-Windows-x64.exe"><strong>Скачать v1.5.0 для Windows x64</strong></a>
   · <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.5.0/Disk-Inspector-1.5.0-Windows-x64.zip">ZIP-архив</a>

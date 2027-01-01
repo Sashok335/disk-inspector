@@ -23,15 +23,19 @@ export type DiskHealth = {
   readErrors: number | null;
   writeErrors: number | null;
 };
+export type ScanIssue = { reason: string; total: number; paths: string[] };
 export type Progress = {
   files: number;
   folders: number;
   bytes: number;
   skipped: number;
   currentPath: string;
+  elapsedMs: number;
+  parallel: boolean;
+  saving: boolean;
   largest?: Entry[];
 };
-export type Scan = Omit<Progress, "currentPath" | "largest"> & {
+export type Scan = Pick<Progress, "files" | "folders" | "bytes" | "skipped"> & {
   id: number;
   rootId: number;
   root: string;
@@ -43,7 +47,7 @@ export type Scan = Omit<Progress, "currentPath" | "largest"> & {
   freeBytes?: number | null;
   pinned?: boolean;
   reused?: boolean;
-  timings?: { indexMs: number; commitMs: number; reusedFolders?: number; usnAvailable?: boolean };
+  timings?: { parallel?: boolean; pausedMs?: number; indexMs: number; commitMs: number; reusedFolders?: number; usnAvailable?: boolean };
 };
 export type Entry = {
   id: number;
@@ -126,6 +130,7 @@ export const api = {
   openUpdateDownload: () => invoke<void>("open_update_download"),
   cancelBenchmark: () => invoke<void>("cancel_disk_benchmark"),
   history: () => invoke<Scan[]>("scan_history"),
+  issues: (scanId: number) => invoke<ScanIssue[]>("scan_issues", {scanId}),
   clearHistory: () => invoke<number>("clear_scan_history"),
   search: (requestId: string, search: string, filters: Filters, append: (hits: SearchHit[]) => void) =>
     invoke<void>("stream_search_reports", { requestId, search, filters, results: new Channel(append) }),
@@ -160,11 +165,12 @@ export const api = {
   unstage: (tokens: string[]) => invoke<void>("unstage_cleanup", { tokens }),
   recycleQueue: (tokens: string[], update: (completed: number) => void) =>
     invoke<BatchItem[]>("recycle_cleanup", { tokens, progress: new Channel(update) }),
-  scan: (path: string, update: (progress: Progress) => void, gentle = false, incremental = false) => {
+  scan: (path: string, requestId: number, update: (progress: Progress) => void, gentle = false, incremental = false) => {
     const progress = new Channel<Progress>(update);
-    return invoke<Scan | null>("scan_folder", { path, progress, gentle, incremental });
+    return invoke<Scan | null>("scan_folder", { path, requestId, progress, gentle, incremental });
   },
-  cancel: () => invoke("cancel_scan"),
+  pause: (requestId: number, paused: boolean) => invoke<boolean>("pause_scan", {requestId, paused}),
+  cancel: (requestId: number) => invoke<void>("cancel_scan", {requestId}),
   reveal: (scanId: number, entryId: number) => invoke("reveal_entry", { scanId, entryId }),
   revealFolder: (path: string) => invoke<void>("reveal_folder", { path }),
   pickFolder: (title = "Папка для сканирования") => open({ directory: true, multiple: false, title }),

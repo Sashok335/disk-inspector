@@ -161,7 +161,7 @@ mod tests {
     use super::*;
     #[test]
     fn catalog_and_worlds_do_not_double_count() {
-        use std::{fs, sync::atomic::AtomicBool};
+        use std::fs;
         let base = std::env::temp_dir().join(format!("di-games-{}", std::process::id()));
         let root = base.join("Games");
         let game = root.join("XboxGames/Example/Content");
@@ -173,7 +173,7 @@ mod tests {
         fs::write(root.join("XboxGames/empty/notes.txt"), [1; 8192]).unwrap();
         let db = base.join("index.sqlite3");
         store::initialize(&db).unwrap();
-        crate::scan::run(&db, &root, &AtomicBool::new(false), false, |_| {}).unwrap();
+        crate::scan::run(&db, &root, &crate::scan::Control::new(false), false, |_| {}).unwrap();
         let mut games = Vec::new();
         extend(&store::connect(&db).unwrap(), &mut games).unwrap();
         assert_eq!(games.len(), 1);

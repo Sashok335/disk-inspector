@@ -45,7 +45,9 @@ export function StorageOverview({ scan, total, free, elapsed }: {
           <Clock3 size={17} aria-hidden="true" /><dt>Время сканирования</dt><dd>{elapsed}</dd>
           <small title={scan.estimatedFiles ? estimate : undefined}>{scan.skipped ? `Пропущено: ${count(scan.skipped)}`
             : scan.timings?.reusedFolders ? `Из отчёта: ${count(scan.timings.reusedFolders)} папок`
-            : scan.timings?.usnAvailable === false ? "Полный обход · USN недоступен" : estimate}</small></div>
+            : scan.timings?.usnAvailable === false ? "Полный обход · USN недоступен"
+            : scan.timings?.pausedMs ? "Без учёта пауз"
+            : scan.timings?.parallel && !scan.estimatedFiles ? "Два потока" : estimate}</small></div>
       </dl>}
     </section>
   );

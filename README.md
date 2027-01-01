@@ -4,11 +4,11 @@
 
 <p align="center">Визуальный анализатор дисков и приложений для Windows</p>
 
-> **2.0.0-rc.1 для Windows x64** готовится к выпуску. [Что проверить в RC 1](docs/preview-2.0.md) · [Результаты проверок](docs/release-2.0.md). Ссылки для скачивания пока ведут на стабильную 1.5.0.
+> **Disk Inspector 2.0.0 для Windows x64** · [Что нового](https://github.com/Sashok335/disk-inspector/releases/tag/v2.0.0) · [Результаты проверок](docs/release-2.0.md)
 
 <p align="center">
-  <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.5.0/Disk-Inspector-1.5.0-Windows-x64.exe"><strong>Скачать v1.5.0 для Windows x64</strong></a>
-  · <a href="https://github.com/Sashok335/disk-inspector/releases/download/v1.5.0/Disk-Inspector-1.5.0-Windows-x64.zip">ZIP-архив</a>
+  <a href="https://github.com/Sashok335/disk-inspector/releases/download/v2.0.0/Disk-Inspector-2.0.0-Windows-x64.exe"><strong>Скачать v2.0.0 для Windows x64</strong></a>
+  · <a href="https://github.com/Sashok335/disk-inspector/releases/download/v2.0.0/Disk-Inspector-2.0.0-Windows-x64.zip">ZIP-архив</a>
   · <a href="https://github.com/Sashok335/disk-inspector/releases">Все релизы</a>
   · <a href="docs/guide.md">Руководство</a>
 </p>
@@ -95,4 +95,4 @@ npm run tauri dev
 
 ## История
 
-Версии **v0.1.0–v1.5.0** доступны в [релизах](https://github.com/Sashok335/disk-inspector/releases). В [журнале изменений](CHANGELOG.md) описано содержание выпусков. Ранние коммиты восстановлены из сохранённых архивов исходников, по одному снимку на версию. Дата каждого восстановленного коммита соответствует времени своего архива.
+Версии **v0.1.0–v2.0.0** доступны в [релизах](https://github.com/Sashok335/disk-inspector/releases). В [журнале изменений](CHANGELOG.md) описано содержание выпусков. Ранние коммиты восстановлены из сохранённых архивов исходников, по одному снимку на версию. Дата каждого восстановленного коммита соответствует времени своего архива.

@@ -32,6 +32,7 @@ enum Walk {
 }
 
 struct Folder {
+    prefix: String,
     id: i64,
     path: PathBuf,
     children: Children,
@@ -165,6 +166,21 @@ pub fn run(
     }
 }
 
+fn folder_prefix(path: &str) -> String {
+    let mut prefix = path.to_owned();
+    if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+        prefix.push(std::path::MAIN_SEPARATOR);
+    }
+    prefix
+}
+
+fn comparison_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    { PathBuf::from(display_path(path).to_lowercase()) }
+    #[cfg(not(windows))]
+    { path.to_owned() }
+}
+
 fn walk(
     database: &Path,
     root: &Path,
@@ -180,6 +196,19 @@ fn walk(
     }
     let source = std::path::absolute(root)?;
     let root = source.canonicalize().map_err(|error| format!("Не удалось открыть выбранную папку: {error}"))?;
+    let mut excluded = HashSet::new();
+    if !control.exclusions.is_empty() {
+        let base = comparison_path(&root);
+        for item in control.exclusions.iter() {
+            let path = Path::new(item);
+            if !path.is_absolute() { return Err("Для исключения нужен полный путь к папке.".into()); }
+            let key = comparison_path(&path.canonicalize().unwrap_or_else(|_| path.to_owned()));
+            if base.starts_with(&key) {
+                return Err("Папка исключена из сканирования. Проверь исключения в настройках.".into());
+            }
+            if key.starts_with(&base) { excluded.insert(key); }
+        }
+    }
     let root_metadata = root.metadata()?;
     if !root_metadata.is_dir() {
         return Err("Для сканирования выбери диск или папку. Отдельный файл можно найти через поиск в отчёте.".into());
@@ -198,6 +227,8 @@ fn walk(
     let root_rule = classify(&root, &root_name.to_lowercase(), true, OTHER);
     let created_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
     let mut connection = store::connect(database)?;
+    // A per-scan page cache in KiB. Read-only UI connections retain their defaults.
+    connection.pragma_update(None, "cache_size", if control.gentle { -4096 } else { -16384 })?;
     // A changed file near the end of a large scan can trigger a long
     // INSERT ... SELECT or cascading prune. Keep the controls responsive
     // inside these SQLite statements too, without polling from a timer.
@@ -206,7 +237,7 @@ fn walk(
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let previous = store::previous_scan(&transaction, &root_text, &source_text)?;
     #[cfg(windows)]
-    let mut incremental = if use_usn {
+    let mut incremental = if use_usn && excluded.is_empty() {
         volume.and_then(|serial| {
             incremental::Incremental::open(&transaction, &root, serial, previous.as_ref(), allow_reuse, cancelled)
         })
@@ -242,6 +273,7 @@ fn walk(
         root_rule,
         index_path,
         cleanup_path,
+        excluded,
     };
     #[cfg(windows)]
     let use_pipeline = !control.gentle && incremental.is_none();
@@ -422,6 +454,7 @@ struct TreeInput<'a> {
     root_rule: Rule,
     index_path: String,
     cleanup_path: String,
+    excluded: HashSet<PathBuf>,
 }
 
 struct TreeResult {
@@ -450,6 +483,7 @@ fn enumerate(
         root_rule,
         index_path,
         cleanup_path,
+        excluded,
     } = input;
     let (root_id, old_size) = snapshot.entry(Record {
         parent: None,
@@ -463,6 +497,7 @@ fn enumerate(
         modified_ms: None,
     })?;
     let mut roots = vec![Folder {
+        prefix: folder_prefix(root_text),
         id: root_id,
         path: root,
         #[cfg(windows)]
@@ -487,6 +522,7 @@ fn enumerate(
     let mut logical_bytes = 0u64;
     let mut estimated_files = 0u64;
 
+    let mut display = String::new();
     while let Some(folder) = roots.last_mut() {
         if !control.ready() {
             return Ok(None);
@@ -565,6 +601,16 @@ fn enumerate(
             continue;
         }
         let directory = matches!(info, ChildInfo::Directory);
+        if directory && !excluded.is_empty() && excluded.contains(&comparison_path(&path)) {
+            issues.record("excluded", &path);
+            progress.skipped += 1;
+            continue;
+        }
+        // Convert only the basename on the hot NTFS path. The parent prefix
+        // is already decoded and the display buffer is reused across siblings.
+        display.clear();
+        display.push_str(&folder.prefix);
+        display.push_str(&name);
         let rule = classify(&path, &key, directory, folder.rule);
         let parent_id = folder.id;
         if directory {
@@ -613,7 +659,7 @@ fn enumerate(
                 parent: Some(parent_id),
                 name: &name,
                 key: &key,
-                path: &display_path(&path),
+                path: &display,
                 directory: true,
                 rule,
                 size: Size::default(),
@@ -624,6 +670,7 @@ fn enumerate(
                 live.start(id, &name, &path, rule, true, progress.bytes);
             }
             roots.push(Folder {
+                prefix: folder_prefix(&display),
                 id,
                 path,
                 #[cfg(windows)]
@@ -658,7 +705,7 @@ fn enumerate(
             parent: Some(parent_id),
             name: &name,
             key: &key,
-            path: &display_path(&path),
+            path: &display,
             directory: false,
             rule,
             size: Size { bytes, logical, estimated: usage.estimated },

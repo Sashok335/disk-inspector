@@ -165,14 +165,15 @@ export const api = {
   unstage: (tokens: string[]) => invoke<void>("unstage_cleanup", { tokens }),
   recycleQueue: (tokens: string[], update: (completed: number) => void) =>
     invoke<BatchItem[]>("recycle_cleanup", { tokens, progress: new Channel(update) }),
-  scan: (path: string, requestId: number, update: (progress: Progress) => void, gentle = false, incremental = false) => {
+  scan: (path: string, requestId: number, update: (progress: Progress) => void, gentle = false, incremental = false, adaptive = false, excluded: string[] = []) => {
     const progress = new Channel<Progress>(update);
-    return invoke<Scan | null>("scan_folder", { path, requestId, progress, gentle, incremental });
+    return invoke<Scan | null>("scan_folder", { path, requestId, progress, gentle, incremental, adaptive, excluded });
   },
   pause: (requestId: number, paused: boolean) => invoke<boolean>("pause_scan", {requestId, paused}),
   cancel: (requestId: number) => invoke<void>("cancel_scan", {requestId}),
   reveal: (scanId: number, entryId: number) => invoke("reveal_entry", { scanId, entryId }),
   revealFolder: (path: string) => invoke<void>("reveal_folder", { path }),
+  pickFolders: () => open({ directory: true, multiple: true, title: "Выбери папки для сканирования" }),
   pickFolder: (title = "Папка для сканирования") => open({ directory: true, multiple: false, title }),
 };
 

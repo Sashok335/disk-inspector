@@ -3,6 +3,7 @@ import { ChevronRight, Info } from "lucide-react";
 import { api, count, type Scan, type ScanIssue } from "./data";
 
 const reasons: Record<string, [string, string]> = {
+  excluded: ["Исключено в настройках", "Содержимое этих папок не входит в объём отчёта."],
   permission: ["Нет доступа", "Windows ограничила чтение для текущей учётной записи."],
   missing: ["Объект исчез", "Во время обхода файл или папка могли переместиться или измениться."],
   boundary: ["Ссылка или граница тома", "Сканер пропускает такие переходы, чтобы избежать циклов и повторного учёта."],

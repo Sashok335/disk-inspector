@@ -18,6 +18,7 @@ struct State {
 #[derive(Clone)]
 pub struct Control {
     pub(super) gentle: bool,
+    pub(super) exclusions: Arc<Vec<String>>,
     gate: Arc<Gate>,
 }
 
@@ -33,8 +34,24 @@ impl Control {
     pub fn new(gentle: bool) -> Self {
         Self {
             gentle,
+            exclusions: Arc::default(),
             gate: Arc::default(),
         }
+    }
+
+    pub fn configure(mut self, paths: Vec<String>, adaptive: bool, root: &std::path::Path) -> Self {
+        self.exclusions = Arc::new(paths);
+        #[cfg(windows)]
+        if adaptive {
+            self.gentle = root
+                .canonicalize()
+                .ok()
+                .and_then(|path| crate::platform::usn::seek_penalty(&path))
+                .unwrap_or(false);
+        }
+        #[cfg(not(windows))]
+        let _ = (adaptive, root);
+        self
     }
 
     pub(super) fn cancelled(&self) -> &AtomicBool {

@@ -149,6 +149,32 @@ fn parse_batch(data: &[u8], from: i64, until: i64, visit: &mut impl FnMut(Change
     Some(next)
 }
 
+/// The volume driver can decline this request, in which case we keep normal speed.
+pub fn seek_penalty(root: &Path) -> Option<bool> {
+    use windows_sys::Win32::System::Ioctl::{
+        PropertyStandardQuery, StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR,
+        IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY,
+    };
+    let (_, volume) = volume_name(root)?;
+    let handle = OpenOptions::new().access_mode(0).share_mode(SHARE_ALL).open(volume).ok()?;
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut result = [0u8; size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()];
+    let mut returned = 0;
+    // Both buffers live until this synchronous request returns. Read the
+    // BOOLEAN as a byte so even a malformed driver response is safe.
+    let ok = unsafe {
+        DeviceIoControl(handle.as_raw_handle(), IOCTL_STORAGE_QUERY_PROPERTY,
+            ptr::from_ref(&query).cast(), size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            result.as_mut_ptr().cast(), result.len() as u32, &mut returned, ptr::null_mut())
+    };
+    let offset = std::mem::offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty);
+    (ok != 0 && returned as usize > offset).then(|| result[offset] != 0)
+}
+
 fn volume_name(root: &Path) -> Option<(PathBuf, String)> {
     let wide: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
     let mut mount = vec![0u16; 32_768];

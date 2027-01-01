@@ -193,3 +193,94 @@ fn dropping_a_file_cannot_create_an_empty_report() {
     assert!(result.err().unwrap().to_string().contains("диск или папку"));
     assert!(store::history(&fixture.db()).unwrap().is_empty());
 }
+
+#[test]
+fn exclusions_survive_rescans_and_do_not_match_sibling_prefixes() {
+    let fixture = Fixture::new("exclusions");
+    let root = fixture.tree();
+    let sub = root.join("Кэш");
+    for name in ["Кэш", "Кэш2"] {
+        fs::create_dir_all(root.join(name).join("nested")).unwrap();
+        fs::write(root.join(name).join("nested/file"), [1; 16]).unwrap();
+    }
+    let scan = |control: Control| {
+        run(&fixture.db(), &root, &control, true, |_| {})
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(scan(Control::new(false)).files, 2);
+    for gentle in [true, false] {
+        let control = Control::new(gentle).configure(vec![sub.display().to_string()], false, &root);
+        let report = scan(control.clone());
+        assert_eq!((report.files, report.folders, report.skipped), (1, 3, 1));
+        assert_eq!(
+            super::issues::load(&fixture.db(), report.id).unwrap().len(),
+            1
+        );
+        assert!(run(&fixture.db(), &sub.join("nested"), &control, false, |_| {}).is_err());
+    }
+    assert_eq!(
+        scan(Control::new(false).configure(vec![], true, &root)).files,
+        2
+    );
+}
+
+#[test]
+#[ignore = "large temporary SQLite index, opt in with DI_STRESS=1"]
+fn stress_two_million_records() {
+    use super::{pipeline, Record, Size, Writer, OTHER};
+    if std::env::var_os("DI_STRESS").is_none() {
+        return;
+    }
+    let fixture = Fixture::new("scale");
+    let mut db = store::connect(&fixture.db()).unwrap();
+    let tx = db.transaction().unwrap();
+    let mut writer = Writer::new(&tx, None, None, "/test", "/test", 1);
+    let total = 2_000_000;
+    let size = |bytes| Size {
+        bytes,
+        logical: bytes,
+        estimated: false,
+    };
+    let done = pipeline::run(&mut writer, &Control::new(false), |sink| {
+        let (root, old) = sink.entry(Record {
+            parent: None,
+            name: "test",
+            key: "test",
+            path: "/test",
+            directory: true,
+            rule: OTHER,
+            size: size(0),
+            shared: false,
+            modified_ms: None,
+        })?;
+        for i in 0..total {
+            let name = format!("{i}.bin");
+            sink.entry(Record {
+                parent: Some(root),
+                name: &name,
+                key: &name,
+                path: &format!("/test/{name}"),
+                directory: false,
+                rule: OTHER,
+                size: size(512),
+                shared: false,
+                modified_ms: Some(1),
+            })?;
+        }
+        sink.close_folder(root, old, size(total * 512))?;
+        Ok(Some(()))
+    })
+    .unwrap();
+    assert!(done.is_some());
+    drop(writer);
+    tx.commit().unwrap();
+    let stats: (u64, u64) = db
+        .query_row(
+            "SELECT COUNT(*), SUM(bytes) FROM entries WHERE directory=0",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stats, (total, total * 512));
+}

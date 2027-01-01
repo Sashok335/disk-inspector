@@ -315,6 +315,8 @@ async fn scan_folder(
     request_id: Option<u32>,
     gentle: Option<bool>,
     incremental: Option<bool>,
+    adaptive: Option<bool>,
+    excluded: Option<Vec<String>>,
 ) -> Result<Option<Scan>, String> {
     if path.trim().is_empty() {
         return Err("Выбери папку для сканирования.".into());
@@ -328,8 +330,27 @@ async fn scan_folder(
         *current = Some(DiskOperation::Scan(request_id, control.clone()));
     }
     let database = engine.database.clone();
+    #[cfg(windows)]
+    let owner = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as usize);
     let result = background(move || {
+        #[cfg(windows)]
+        let last_sent = std::sync::atomic::AtomicU64::new(0);
+        let control = control.configure(excluded.unwrap_or_default(), adaptive.unwrap_or(false), Path::new(&path));
         scan::run(&database, Path::new(&path), &control, incremental.unwrap_or(false), |update| {
+            #[cfg(windows)]
+            {
+                use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+                let elapsed = update.elapsed_ms;
+                // Preserve startup and completion events. A minimized WebView
+                // only needs an occasional snapshot, even during a long scan.
+                if elapsed != 0 && !update.saving
+                    && elapsed.saturating_sub(last_sent.load(Ordering::Relaxed)) < 1000
+                    && owner.is_some_and(|handle| unsafe { IsIconic(handle as _) } != 0)
+                {
+                    return;
+                }
+                last_sent.store(elapsed, Ordering::Relaxed);
+            }
             let _ = progress.send(update);
         })
         .map_err(|error| error.to_string())

@@ -41,7 +41,7 @@ pub struct Review {
     dates_missing: bool,
 }
 
-fn excluded(path: &str) -> bool {
+pub(crate) fn excluded(path: &str) -> bool {
     path.split(['\\', '/']).any(|s| {
         [
             "windows",
@@ -219,7 +219,7 @@ pub(crate) fn open_local(entry: &Entry) -> Option<File> {
     Some(file)
 }
 
-fn digest(item: &Entry, cancelled: &AtomicBool, buffer: &mut [u8]) -> Option<(blake3::Hash, File)> {
+pub(crate) fn digest(item: &Entry, cancelled: &AtomicBool, buffer: &mut [u8]) -> Option<(blake3::Hash, File)> {
     let mut file = open_local(item)?;
     let mut hasher = blake3::Hasher::new();
     let mut total = 0;

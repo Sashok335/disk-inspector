@@ -1,5 +1,6 @@
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
+mod analytics;
 mod apps;
 mod classify;
 mod cleanup;
@@ -805,6 +806,46 @@ async fn pin_report(engine: State<'_, Engine>, scan_id: i64, pinned: bool) -> Re
 }
 
 #[tauri::command]
+async fn analyze_report(engine: State<'_, Engine>, scan_id:i64, days:i64) -> Result<analytics::Analysis, String> {
+    let db = engine.database.clone();
+    let rules = engine.cleanup.database().to_owned();
+    let catalog = engine.catalog.lock().map_err(|e| e.to_string())?.clone();
+    background(move || analytics::analyze(&db, &rules, scan_id, catalog, days)).await
+}
+
+#[tauri::command]
+async fn photo_candidates(engine: State<'_, Engine>, scan_id:i64) -> Result<analytics::Photos, String> {
+    let db = engine.database.clone();
+    let rules = engine.cleanup.database().to_owned();
+    background(move || analytics::photos(&db, &rules, scan_id)).await
+}
+
+#[tauri::command]
+async fn save_analytics(app: tauri::AppHandle, format:String, data:String) -> Result<Option<String>, String> {
+    background(move || analytics::export(app, format, data)).await
+}
+
+#[tauri::command]
+async fn duplicate_folders(engine: State<'_, Engine>, scan_id:i64, progress:Channel<usize>) -> Result<Option<analytics::Copies>,String> {
+    let flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut current = engine.current.lock().map_err(|e| e.to_string())?;
+        if current.is_some() || engine.measuring.lock().map_err(|e| e.to_string())?.is_some() {
+            return Err("Дождись завершения текущей операции с диском.".into());
+        }
+        *current = Some(DiskOperation::Duplicates(flag.clone()));
+    }
+    let db = engine.database.clone();
+    let rules = engine.cleanup.database().to_owned();
+    let worker = flag.clone();
+    let result = background(move || analytics::folders(&db, &rules, scan_id, worker, |n| {
+        let _ = progress.send(n);
+    })).await;
+    *engine.current.lock().map_err(|e| e.to_string())? = None;
+    if flag.load(Ordering::Relaxed) { Ok(None) } else { result.map(Some) }
+}
+
+#[tauri::command]
 async fn usage_history(engine: State<'_, Engine>, scan_id:i64) -> Result<Vec<insights::Sample>,String> {
     let db=engine.database.clone();
     background(move || insights::samples(&db,scan_id)).await
@@ -872,6 +913,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             pin_report,
             usage_history,
+            analyze_report,
+            photo_candidates,
+            duplicate_folders,
+            save_analytics,
             developer_items,
             preview_text,
             review_scan,

@@ -328,6 +328,38 @@ mod tests {
     }
 
     #[test]
+    fn growth_excludes_nested_installations_and_shared_roots() {
+        let root = std::env::temp_dir().join(format!("di-app-growth-{}", std::process::id()));
+        let db = root.join("test.sqlite");
+        let parent = root.join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        crate::store::initialize(&db).unwrap();
+        let scan = || crate::scan::run(&db, &parent, &crate::scan::Control::new(false), false, |_| {})
+            .unwrap().unwrap().id;
+        fs::write(child.join("data"), vec![1; 8192]).unwrap();
+        let old = scan();
+        fs::write(child.join("data"), vec![2; 32768]).unwrap();
+        let id = scan();
+        let mut catalog = Catalog {
+            apps: vec![
+                app("outer", &parent.canonicalize().unwrap()),
+                app("inner", &child.canonicalize().unwrap()),
+            ],
+            warning: None,
+        };
+        let connection = crate::store::connect(&db).unwrap();
+        let (growth, previous) = crate::analytics::growth(&connection,id,&catalog).unwrap();
+        assert_eq!(previous, Some(old));
+        assert_eq!(growth.len(), 1);
+        assert_eq!(growth[0].name,"inner");
+        catalog.apps[1].locations[0].shared = true;
+        assert!(crate::analytics::growth(&connection,id,&catalog).unwrap().0.is_empty());
+        drop(connection);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn nested_and_shared_app_paths_are_not_counted_twice() {
         let root =
             std::env::temp_dir().join(format!("disk-inspector-app-test-{}", std::process::id()));
